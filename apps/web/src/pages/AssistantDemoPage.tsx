@@ -1,15 +1,19 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import '../styles/assistant-demo.css';
 type Item = { key: string; label: string; value: string; old: string; source: string; selected: boolean };
 const examples = ['研发费用 12 万元', '2026 年研发费用 12 万元，营业收入 300 万元'];
 const initial: Record<string, string> = { rd: '100000', revenue: '2500000' };
 export default function AssistantDemoPage() {
+  const messagesEnd = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [messages, setMessages] = useState<{ role: string; text: string }[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState('');
   const [draft, setDraft] = useState<Item[] | null>(null);
   const [saved, setSaved] = useState(initial);
   const [status, setStatus] = useState('');
+  useEffect(() => { messagesEnd.current?.scrollIntoView({ block: 'nearest' }); }, [messages]);
+  function chooseExample(example: string) { setInput(example); inputRef.current?.focus(); }
   function create(source: string, revenue: boolean) {
     setDraft([{ key: 'rd', label: '研发费用', value: '120000', old: saved.rd, source, selected: true }, ...(revenue ? [{ key: 'revenue', label: '营业收入', value: '3000000', old: saved.revenue, source, selected: true }] : [])]);
     return '已按示例整理出模拟草稿，请核对字段、期间和数值。';
@@ -29,17 +33,16 @@ export default function AssistantDemoPage() {
   function update(index: number, changes: Partial<Item>) { setDraft(current => current?.map((item, i) => i === index ? { ...item, ...changes } : item) ?? null); }
   function save() { if (!selected.length || invalid) return; setSaved(current => ({ ...current, ...Object.fromEntries(selected.map(item => [item.key, item.value])) })); setStatus(`已模拟保存 ${selected.length} 项；仅更新所选字段及对应期间，真实企业画像未改变。`); setDraft(null); }
   return <section className="assistant-page page-block">
-    <div className="page-heading"><div><h1>惠说惠做</h1><p>用对话整理企业信息，核对后生成画像草稿。</p></div><span className="phase-tag">交互演示</span></div>
+    <div className="assistant-title"><div><h1>惠说惠做</h1><p>用对话整理企业信息，核对后生成画像草稿。</p></div><span className="phase-tag">交互演示</span></div>
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
-    <div className="assistant-layout"><section className="assistant-conversation panel" aria-label="助手对话">
+    <div className={`assistant-layout${draft ? ' has-draft' : ''}`}><section className="assistant-conversation" aria-label="助手对话">
       <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
-      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar" aria-hidden="true">惠</span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}><span className="assistant-avatar" aria-hidden="true">{message.role === 'user' ? '我' : '惠'}</span><div><strong>{message.role === 'user' ? '你' : '惠说惠做'}</strong><p>{message.text}</p></div></div>)}</div>
-      <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} disabled={!!draft} onClick={() => setInput(example)}>{example}</button>)}</div>
-      <form onSubmit={send} className="assistant-compose"><label htmlFor="assistant-input">输入企业情况</label><textarea id="assistant-input" rows={3} value={input} disabled={!!draft} onChange={event => setInput(event.target.value)} placeholder="选择示例，或输入 @惠说惠做" /><div><span>{draft ? '请先确认或丢弃当前草稿' : '当前仅支持页面列出的固定示例'}</span><button className="button" type="submit" disabled={!input.trim() || !!draft}>发送</button></div></form>
-    </section><aside className="assistant-draft panel" aria-label="画像草稿"><div className="assistant-heading"><div><h2>画像草稿</h2><p>选择需要保存的字段</p></div><span>{draft ? `${selected.length} 项已选` : '等待整理'}</span></div>
+      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar" aria-hidden="true">惠</span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}><span className="assistant-avatar" aria-hidden="true">{message.role === 'user' ? '我' : '惠'}</span><div><strong>{message.role === 'user' ? '你' : '惠说惠做'}</strong><p>{message.text}</p></div></div>)}<div ref={messagesEnd} /></div>
       {status && <p className="notice" role="status">{status}</p>}
-      {!draft && <div className="assistant-empty"><strong>草稿将在这里出现</strong><p>整理后可查看来源、修改建议值，并选择需要保存的信息。</p><p>示例画像：2026 年研发费用 100,000 元，营业收入 2,500,000 元。</p></div>}
+      <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} disabled={!!draft} onClick={() => chooseExample(example)}>{example}</button>)}</div>
+      <form onSubmit={send} className="assistant-compose"><label htmlFor="assistant-input">输入企业情况</label><textarea ref={inputRef} id="assistant-input" rows={3} value={input} disabled={!!draft} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="选择示例，或输入 @惠说惠做" /><div><span>{draft ? '请先确认或丢弃当前草稿' : 'Enter 发送 · Shift + Enter 换行'}</span><button className="button" type="submit" disabled={!input.trim() || !!draft}>发送</button></div></form>
+    </section>{draft && <aside className="assistant-draft" aria-label="画像草稿"><div className="assistant-heading"><div><h2>画像草稿</h2><p>选择需要保存的字段</p></div><span>{draft ? `${selected.length} 项已选` : '等待整理'}</span></div>
       {draft && <><p className="assistant-hint">以下数值均为模拟数据，确认前请核对。</p>{draft.map((item, index) => <div className="assistant-item" key={item.key}><label className="inline-check"><input type="checkbox" checked={item.selected} onChange={event => update(index, { selected: event.target.checked })} />{item.label}</label><p className="assistant-meta">2026 年 · 人民币</p><p className="assistant-meta">模拟原值：{item.old} 元</p><label>建议值（元）<input aria-label={`${item.label}建议值（元）`} value={item.value} inputMode="decimal" onChange={event => update(index, { value: event.target.value })} /></label><details><summary>查看来源</summary><p>{item.source}</p></details></div>)}{invalid && <p className="form-error" role="alert">所选金额请输入非负数字，最多保留两位小数。</p>}<div className="assistant-actions"><button className="button button-secondary" onClick={() => { setDraft(null); setStatus('已丢弃模拟草稿，真实企业画像未改变。'); }}>丢弃草稿</button><button className="button" disabled={!selected.length || invalid} onClick={save}>模拟保存 {selected.length} 项</button></div><p className="assistant-hint">一次确认模拟整批保存，仅覆盖勾选的字段及对应期间。</p></>}
-    </aside></div>
+    </aside>}</div>
   </section>;
 }
