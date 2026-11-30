@@ -25,4 +25,3 @@ test('助手头像跟随鼠标并随主题变化，减少动态效果时保持�
   await nav.getByRole('button', { name: '收起侧边栏' }).click();
   await expect(nav.getByRole('button', { name: '惠说惠做' })).toBeVisible();
 });
-
