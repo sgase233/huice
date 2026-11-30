@@ -8,6 +8,9 @@ test('助手演示模拟追问、选择保存和丢弃，且不写入真实画�
   const nav = page.getByRole('navigation', { name: '主导航' });
   await nav.getByRole('button', { name: '惠说惠做' }).click();
   await expect(page.getByText('模拟体验')).toBeVisible();
+  await expect(page.getByText('输入企业情况', { exact: true })).toHaveCount(0);
+  await page.locator('.assistant-compose').click({ position: { x: 5, y: 5 } });
+  await expect(page.getByLabel('输入企业情况')).toBeFocused();
   await page.getByRole('button', { name: '研发费用 12 万元', exact: true }).click();
   await expect(page.getByLabel('输入企业情况')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -45,7 +48,7 @@ test('助手演示支持窄屏、深浅主题及减少动态效果', async ({ pa
     await page.setViewportSize({ width, height: 900 });
     for (const theme of ['light', 'dark']) {
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
-      await expect(page.getByRole('heading', { name: '惠说惠做' })).toBeVisible();
+      await expect(page.getByRole('region', { name: '助手对话' })).toBeVisible();
       await expect(page.getByLabel('研发费用建议值（元）')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: `test-results/assistant-${width}-${theme}.png`, fullPage: true });
