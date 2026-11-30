@@ -12,6 +12,7 @@
 .assistant-messages { min-height:15rem; max-height:28rem; overflow-y:auto; padding:2rem 0 1rem; display:grid; align-content:start; gap:1.5rem; scrollbar-color:var(--line) transparent; }
 .assistant-message { display:flex; align-items:flex-start; gap:.75rem; min-width:0; }
 .assistant-avatar { width:2rem; height:2rem; flex:none; display:grid; place-items:center; border:1px solid var(--line); background:var(--surface); border-radius:.55rem; font-size:.8rem; font-weight:700; }
+.assistant-avatar.assistant-eye { border:0; background:transparent; pointer-events:none; }
 .assistant-message strong { font-size:.85rem; }
 .assistant-message p { margin:.35rem 0 0; overflow-wrap:anywhere; line-height:1.75; }
 .assistant-message.is-user { flex-direction:row-reverse; text-align:right; }
