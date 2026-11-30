@@ -3,7 +3,7 @@ import AuthApp from './AuthApp';
 import HomePage from './pages/HomePage';
 import './styles/home.css';
 
-const isWorkbench = (url: URL) => ['#enterprise', '#opportunities', '#policy', '#report', '#trace', '#admin', '#reviewer', '#real-main'].includes(url.hash);
+const isWorkbench = (url: URL) => ['#enterprise', '#opportunities', '#policy', '#report', '#trace', '#admin', '#reviewer', '#real-main', '#assistant'].includes(url.hash);
 
 export default function App() {
   const [hash, setHash] = useState(location.hash);
@@ -77,5 +77,5 @@ export default function App() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
-  return ['#enterprise', '#opportunities', '#policy', '#report', '#trace', '#admin', '#reviewer', '#real-main'].includes(hash) ? <AuthApp /> : <HomePage />;
+  return ['#enterprise', '#opportunities', '#policy', '#report', '#trace', '#admin', '#reviewer', '#real-main', '#assistant'].includes(hash) ? <AuthApp /> : <HomePage />;
 }
