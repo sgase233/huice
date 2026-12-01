@@ -3,7 +3,21 @@
 .assistant-notice strong { color:var(--ink); white-space:nowrap; }
 .assistant-layout { display:grid; grid-template-columns:minmax(0,760px); justify-content:center; gap:2rem; align-items:start; }
 .assistant-conversation { min-width:0; padding-top:1.7rem; }
-.assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:1.5rem; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
+.assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:0; overflow:hidden; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
+.assistant-draft-scroll { max-height:calc(100vh - 2rem); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; padding:1.5rem 4rem 1.5rem 1.5rem; }
+.assistant-draft-scroll::-webkit-scrollbar { display:none; }
+.app-shell .main-content button.assistant-draft-close:not(.button):not(.text-button) { width:40px; height:40px; min-height:40px; flex:none; display:grid; place-items:center; padding:0; border:1px solid var(--line); border-radius:50%; background:transparent; color:var(--ink); }
+.assistant-draft-close svg { width:18px; height:18px; }
+.assistant-draft-index { position:absolute; right:.6rem; top:50%; transform:translateY(-50%); display:grid; gap:2px; }
+.app-shell .main-content button.assistant-index-button:not(.button):not(.text-button) { position:relative; display:flex; align-items:center; justify-content:flex-end; width:36px; height:24px; min-height:24px; padding:0 3px; border:0; overflow:visible; background:transparent; color:var(--muted); }
+.assistant-index-line { width:12px; height:2px; border-radius:2px; background:currentColor; opacity:.5; transition:width .25s ease, opacity .25s ease, background-color .25s ease; }
+.assistant-index-button[aria-current="location"] .assistant-index-line { width:25px; opacity:1; background:var(--ink); }
+.assistant-index-button:hover .assistant-index-line, .assistant-index-button:focus-visible .assistant-index-line { width:25px; opacity:1; }
+.assistant-index-label { position:absolute; right:100%; top:50%; transform:translate(-.3rem,-50%); padding:.3rem .55rem; border:1px solid var(--line); border-radius:.4rem; background:var(--surface); color:var(--ink); font-size:.8rem; white-space:nowrap; opacity:0; visibility:hidden; pointer-events:none; transition:opacity .18s ease, transform .18s ease, visibility .18s; }
+.assistant-index-button:hover .assistant-index-label, .assistant-index-button:focus-visible .assistant-index-label { opacity:1; visibility:visible; transform:translate(-.5rem,-50%); }
+[data-theme="dark"] .app-shell .main-content .assistant-draft button.assistant-index-button:not(.button):not(.text-button) { background:transparent; border:0; color:#b7b7b7; }
+[data-theme="dark"] .app-shell .main-content .assistant-draft button.assistant-draft-close:not(.button):not(.text-button) { background:transparent; border-color:#555; color:#eee; }
+@media (prefers-reduced-motion:reduce) { .assistant-index-line, .assistant-index-label { transition:none; } }
 .assistant-draft::backdrop { background:rgb(0 0 0 / .55); }
 [data-theme="dark"] .assistant-draft { --surface:#202020; --ink:#eee; --muted:#b7b7b7; --line:#414141; }
 .app-shell .main-content button.assistant-draft-card:not(.button):not(.text-button) { display:grid; gap:.35rem; width:min(100%, 320px); margin-top:.75rem; padding:1rem; border:1px solid #d9e2dc; border-left:4px solid #328452; border-radius:.75rem; background:#f5f8f6; color:#171717; text-align:left; }
@@ -49,3 +63,5 @@
 .assistant-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:1rem; }
 @media (max-width:900px) { .assistant-messages { min-height:10rem; } }
 @media (max-width:480px) { .assistant-notice { display:block; } .assistant-notice strong { display:block; } .assistant-compose > div { align-items:flex-start; } }
+
+.app-shell .main-content button.assistant-index-button:not(.button):not(.text-button):hover:not(:disabled), [data-theme="dark"] .app-shell .main-content button.assistant-index-button:not(.button):not(.text-button):hover:not(:disabled) { background:transparent; border:0; color:var(--ink); }

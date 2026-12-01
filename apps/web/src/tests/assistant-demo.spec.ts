@@ -56,6 +56,17 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await expect(page.getByRole('button', { name: /画像草稿/ })).toHaveCount(2);
   await page.getByRole('button', { name: /画像草稿/ }).last().click();
   await expect(dialog.getByLabel('营业收入建议值（元）')).toHaveValue('3000000');
+  await page.setViewportSize({ width: 375, height: 550 });
+  const index = dialog.getByRole('navigation', { name: '草稿项目索引' });
+  await expect(index.getByRole('button')).toHaveCount(2);
+  const revenue = index.getByRole('button', { name: '跳转到营业收入' });
+  await revenue.hover();
+  await expect(revenue.getByText('营业收入')).toBeVisible();
+  await revenue.click();
+  await expect(revenue).toHaveAttribute('aria-current', 'location');
+  await expect(dialog.getByLabel('营业收入建议值（元）')).toBeInViewport();
+  await expect(dialog.locator('.assistant-draft-scroll')).toHaveCSS('scrollbar-width', 'none');
+  await expect(dialog.getByRole('button', { name: '关闭' })).toHaveCSS('border-radius', '50%');
   await dialog.getByRole('checkbox', { name: '营业收入' }).uncheck();
   await dialog.getByRole('button', { name: '模拟保存 1 项' }).click();
   await expect(dialog).not.toBeVisible();
@@ -90,6 +101,7 @@ test('草稿弹窗适配窄屏与深浅主题', async ({ page }) => {
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       await expect(page.getByRole('dialog', { name: '画像草稿' })).toBeVisible();
       await expect(page.getByRole('dialog', { name: '画像草稿' })).toHaveCSS('background-color', theme === 'dark' ? 'rgb(32, 32, 32)' : 'rgb(255, 255, 255)');
+      await expect(page.getByRole('button', { name: '跳转到研发费用' })).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
       await expect(page.getByLabel('研发费用建议值（元）')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: `test-results/draft-${width}-${theme}.png` });
