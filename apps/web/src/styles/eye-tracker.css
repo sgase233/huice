@@ -13,7 +13,8 @@
   overflow: visible;}
 
 /* The neutral body stays grey in both themes; eyes match the theme. */
-.eyt-body { fill: #999; }
+.eyt-body { fill: #c5c5c5; }
+[data-theme="dark"] .eyt-body { fill: #999; }
 
 .eyt-eye { fill: #000; }
 [data-theme="dark"] .eyt-eye { fill: #fff; }

@@ -4,7 +4,7 @@ import '../styles/eye-tracker.css';
 type Workflow = 'assistant' | 'enterprise' | 'opportunities' | 'policy' | 'report' | 'trace' | 'admin';
 
 export default function WorkflowIcon({ name }: { name: Workflow }) {
-  if (name === 'assistant') return <span className="workflow-icon" aria-hidden="true"><EyeTracker size={19} shape="Ball" eyeScale={1.5} idle /></span>;
+  if (name === 'assistant') return <span className="workflow-icon" aria-hidden="true"><EyeTracker size={19} shape="Ball" eyeScale={1.5} idle trackOutside=".side-nav, .main-content" /></span>;
   return <svg className="workflow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {name === 'enterprise' && <><circle cx="12" cy="8" r="3" /><path d="M5 20v-1a7 7 0 0 1 14 0v1H5Z" /></>}
     {name === 'opportunities' && <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4M8 10.5h5M10.5 8v5" /></>}

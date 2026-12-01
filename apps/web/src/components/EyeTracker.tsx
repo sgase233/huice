@@ -190,10 +190,9 @@ export default function EyeTracker({
   eyeRound = 1,
   /* the eyes' height on its own */
   eyeHeight = 1,
-  /* a mark rather than a toy: it ignores the pointer, looks
-     straight ahead, glances somewhere every five seconds and
-     blinks every two */
+  /* A mark blinks without the toy's click interaction. */
   idle = false,
+  trackOutside,
   /* the box it watches inside, as a selector; left unset it is the
      card, stage or board it sits in */
   within,
@@ -208,6 +207,7 @@ export default function EyeTracker({
   eyeRound?: number;
   eyeHeight?: number;
   idle?: boolean;
+  trackOutside?: string;
   within?: string;
 } = {}) {
   const [still, setStill] = useState(stillness);
@@ -378,8 +378,9 @@ export default function EyeTracker({
        cursor crossing the page read as noise. The reach is
        measured against that card, so the eyes arrive at the rim
        as you arrive at its edge. */
-    const frame = el.closest<HTMLElement>(within ?? ".bench-card, .dtl-block, .board, .sf-thumb") ?? el;
+    const frame = trackOutside ? document.documentElement : el.closest<HTMLElement>(within ?? ".bench-card, .dtl-block, .board, .sf-thumb") ?? el;
     const aim = (e: PointerEvent) => {
+      if (trackOutside && e.target instanceof Element && e.target.closest(trackOutside)) { t.tx = 0; t.ty = 0; return; }
       const f = frame.getBoundingClientRect();
       if (e.clientX < f.left || e.clientX > f.right || e.clientY < f.top || e.clientY > f.bottom) {
         t.tx = 0;
@@ -397,28 +398,8 @@ export default function EyeTracker({
     };
     const rest = () => { t.tx = 0; t.ty = 0; };
 
-    /* ── idle: straight ahead, and now and then a glance ──────
-       Every 5 seconds it looks off in a random direction,
-       holds it for a moment, and comes back to centre. */
-    if (idle) {
-      let glance = 0;
-      const look = () => {
-        const a = Math.random() * Math.PI * 2;
-        const far = 0.45 + Math.random() * 0.25;
-        t.tx = Math.cos(a) * far;
-        t.ty = Math.sin(a) * far;
-        glance = window.setTimeout(() => {
-          rest();
-          glance = window.setTimeout(look, 5000 - 900);
-        }, 900);
-      };
-      glance = window.setTimeout(look, 5000);
-      return () => {
-        cancelAnimationFrame(raf);
-        unwatch();
-        window.clearTimeout(glance);
-      };
-    }
+    /* Idle faces stay centered unless explicitly given a tracking area. */
+    if (idle && !trackOutside) return () => { cancelAnimationFrame(raf); unwatch(); };
 
     window.addEventListener("pointermove", aim, { passive: true });
     document.documentElement.addEventListener("pointerleave", rest);
@@ -428,7 +409,7 @@ export default function EyeTracker({
       window.removeEventListener("pointermove", aim);
       document.documentElement.removeEventListener("pointerleave", rest);
     };
-  }, [still, idle, within]);
+  }, [still, idle, within, trackOutside]);
 
   const s = clamp(size, 16, 180);
   const body = SHAPES[shape] ?? SHAPES.Ball;
