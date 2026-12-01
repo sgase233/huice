@@ -2,13 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import EyeTracker from '../components/EyeTracker';
 import '../styles/eye-tracker.css';
 import '../styles/assistant-demo.css';
-type Message = { role: 'user' | 'assistant'; text: string; draft?: Item[] };
+type Message = { role: 'user' | 'assistant'; text: string; attachments?: string[]; draft?: Item[] };
 type Item = { key: string; label: string; value: string; source: string; selected: boolean };
 const examples = ['研发费用 12 万元', '2026 年研发费用 12 万元，营业收入 300 万元'];
 const initial: Record<string, string> = { rd: '100000', revenue: '2500000' };
 export default function AssistantDemoPage() {
   const messagesEnd = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileError, setFileError] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const originRef = useRef<HTMLButtonElement | null>(null);
@@ -24,6 +27,14 @@ export default function AssistantDemoPage() {
   useEffect(() => { messagesEnd.current?.scrollIntoView({ block: 'nearest' }); }, [messages]);
   useEffect(() => { if (!status) return; const timer = window.setTimeout(() => setStatus(null), 3000); return () => window.clearTimeout(timer); }, [status]);
   useLayoutEffect(() => {
+    const input = inputRef.current; if (!input) return;
+    const resize = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; input.style.overflowY = input.scrollHeight > 160 ? 'auto' : 'hidden'; };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (input.parentElement) observer.observe(input.parentElement);
+    return () => observer.disconnect();
+  }, [input]);
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (activeDraft === null || !dialog || dialog.open) return;
     dialog.showModal();
@@ -36,10 +47,11 @@ export default function AssistantDemoPage() {
   }, [activeDraft]);
   function chooseExample(example: string) { setInput(example); inputRef.current?.focus(); }
   function send(event: FormEvent) {
-    event.preventDefault(); const text = input.trim(); if (!text) return;
+    event.preventDefault(); const text = input.trim(); if (!text && !files.length) return;
     let answer: string;
     let newDraft: Item[] | undefined;
-    if (text === '@惠说惠做') {
+    if (!text) answer = '附件仅作界面演示，尚未发送或读取文件。';
+    else if (text === '@惠说惠做') {
       if (pending) answer = '还需要确认研发费用的年度，请回复“2026年”。';
       else if (!source) answer = '请先使用页面提供的示例输入企业情况，再进行整理。';
       else {
@@ -53,7 +65,8 @@ export default function AssistantDemoPage() {
     } else if (pending && /^(2026|2026年|2026 年|2026全年|2026年全年)$/.test(text)) {
       setSource(`${pending}；${text}`); setPending(''); answer = '已补充年度。需要整理画像时，请发送“@惠说惠做”。';
     } else answer = '当前是固定示例演示，暂不识别自由输入。请使用下方示例，或在追问时回复“2026年”。';
-    setMessages(current => [...current, { role: 'user', text }, { role: 'assistant', text: answer, ...(newDraft ? { draft: newDraft } : {}) }]); setInput('');
+    if (text && files.length) answer += ' 附件仅作界面演示，尚未发送或读取文件。';
+    setMessages(current => [...current, { role: 'user', text, ...(files.length ? { attachments: files.map(file => file.name) } : {}) }, { role: 'assistant', text: answer, ...(newDraft ? { draft: newDraft } : {}) }]); setInput(''); setFiles([]); setFileError(''); if (fileRef.current) fileRef.current.value = '';
   }
   const draft = activeDraft === null ? undefined : messages[activeDraft]?.draft;
   const selected = draft?.filter(item => item.selected) ?? [];
@@ -88,10 +101,15 @@ export default function AssistantDemoPage() {
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
     <div className="assistant-layout"><section className="assistant-conversation" aria-label="助手对话">
       <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
-      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}<p>{message.text}</p>{message.draft && <button type="button" className="assistant-draft-card" onClick={event => openDraft(index, event.currentTarget)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
+      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}{message.text && <p>{message.text}</p>}{message.attachments && <p className="assistant-message-files">附件（未发送）：{message.attachments.join('、')}</p>}{message.draft && <button type="button" className="assistant-draft-card" onClick={event => openDraft(index, event.currentTarget)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
       {status && <div key={status.id} className="assistant-toast" role="status">{status.text}</div>}
       <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} onClick={() => chooseExample(example)}>{example}</button>)}</div>
-      <form onSubmit={send} className="assistant-compose" onClick={event => { if (event.target instanceof HTMLElement && !event.target.closest('button')) inputRef.current?.focus(); }}><textarea aria-label="输入企业情况" ref={inputRef} id="assistant-input" rows={3} value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="选择示例，或输入 @惠说惠做" /><div className="assistant-compose-tools"><button className="button assistant-send" type="submit" aria-label="发送" disabled={!input.trim()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button></div></form>
+      <form onSubmit={send} className="assistant-compose" onClick={event => { if (event.target instanceof HTMLElement && !event.target.closest('button') && event.target.tagName !== 'INPUT') inputRef.current?.focus(); }}>
+        {files.length > 0 && <div className="assistant-attachments" aria-label="待发送附件">{files.map((file, index) => <span key={`${file.name}-${index}`} className="assistant-attachment">{file.name}<button type="button" className="assistant-attachment-remove" aria-label={`移除${file.name}`} onClick={() => setFiles(current => current.filter((_, i) => i !== index))}>×</button></span>)}</div>}
+        {fileError && <p className="form-error" role="alert">{fileError}</p>}
+        <textarea aria-label="输入企业情况" ref={inputRef} id="assistant-input" rows={1} value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="选择示例，或输入 @惠说惠做" />
+        <div className="assistant-compose-tools"><div className="assistant-attach-wrap"><input ref={fileRef} type="file" accept=".txt,.pdf,text/plain,application/pdf" multiple hidden onChange={event => { const chosen = Array.from(event.target.files ?? []); const valid = chosen.filter(file => /\.(txt|pdf)$/i.test(file.name)); setFiles(current => [...current, ...valid]); setFileError(valid.length === chosen.length ? '' : '仅支持 TXT 和 PDF 文件。'); event.target.value = ''; }} /><button type="button" className="assistant-attach" aria-label="添加文件" aria-describedby="assistant-file-tip" onClick={() => fileRef.current?.click()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button><span role="tooltip" id="assistant-file-tip" className="assistant-file-tip">支持 TXT、PDF 文件</span></div><button className="button assistant-send" type="submit" aria-label="发送" disabled={!input.trim() && !files.length}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button></div>
+      </form>
     </section></div>
     <dialog ref={dialogRef} className="assistant-draft" aria-labelledby="assistant-draft-title" onClose={() => setActiveDraft(null)} onCancel={event => { event.preventDefault(); closeDraft(); }}>
       {draft && <><div className="assistant-draft-scroll" ref={draftScroll} onScroll={syncItem}><div className="assistant-heading"><div><h2 id="assistant-draft-title">画像草稿</h2><p>选择需要保存的字段</p></div><button type="button" className="assistant-draft-close" aria-label="关闭" onClick={closeDraft}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>

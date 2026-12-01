@@ -2,7 +2,7 @@
 .assistant-notice { display:flex; gap:.7rem; align-items:baseline; border-bottom:1px solid var(--line); padding:0 0 1rem; color:var(--muted); font-size:.85rem; }
 .assistant-notice strong { color:var(--ink); white-space:nowrap; }
 .assistant-layout { display:grid; grid-template-columns:minmax(0,760px); justify-content:center; gap:2rem; align-items:start; }
-.assistant-conversation { min-width:0; padding-top:1.7rem; }
+.assistant-conversation { min-width:0; min-height:calc(100dvh - 13rem); padding-top:1.7rem; display:flex; flex-direction:column; }
 .assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:0; overflow:hidden; transform-origin:top left; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
 .assistant-draft-scroll { max-height:calc(100vh - 2rem); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; padding:1.5rem 1.5rem 1.5rem 4rem; }
 .assistant-draft-scroll::-webkit-scrollbar { display:none; }
@@ -33,7 +33,7 @@
 .assistant-heading h2 { font-size:1rem; margin:0 0 .2rem; }
 .assistant-heading p,.assistant-heading > span { margin:0; color:var(--muted); font-size:.82rem; }
 .assistant-heading > span { white-space:nowrap; }
-.assistant-messages { min-height:15rem; max-height:28rem; overflow-y:auto; padding:2rem 0 1rem; display:grid; align-content:start; gap:1.5rem; scrollbar-color:var(--line) transparent; }
+.assistant-messages { flex:1; min-height:15rem; max-height:28rem; overflow-y:auto; padding:2rem 0 1rem; display:grid; align-content:start; gap:1.5rem; scrollbar-color:var(--line) transparent; }
 .assistant-message { display:flex; align-items:flex-start; gap:.75rem; min-width:0; }
 .assistant-avatar { width:2rem; height:2rem; flex:none; display:grid; place-items:center; border:1px solid var(--line); background:var(--surface); border-radius:.55rem; font-size:.8rem; font-weight:700; }
 .assistant-avatar.assistant-eye { border:0; background:transparent; pointer-events:none; }
@@ -42,14 +42,25 @@
 .assistant-message.is-user { flex-direction:row-reverse; text-align:right; }
 .assistant-message.is-user > div { max-width:85%; }
 .assistant-message.is-user p { text-align:left; padding:.7rem 1rem; background:var(--surface); border:1px solid var(--line); border-radius:.9rem .25rem .9rem .9rem; }
-.assistant-examples { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; padding:1rem 0; }
+.assistant-examples { margin-top:auto; display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; padding:1rem 0; }
 .assistant-examples span { width:100%; font-size:.82rem; color:var(--muted); }
 .app-shell .main-content .assistant-examples .text-button { min-height:38px; padding:.4rem .7rem; border:1px solid var(--line); border-radius:.5rem; background:var(--surface); color:var(--ink); font-size:.82rem; text-align:left; text-decoration:none; }
 .app-shell .main-content .assistant-examples .text-button:hover:not(:disabled) { border-color:var(--muted); background:var(--canvas); }
-.assistant-compose { display:grid; gap:.45rem; border:1px solid var(--line); border-radius:.9rem; padding:.9rem; background:var(--surface); cursor:text; }
-.assistant-compose textarea,[data-theme="dark"] .app-shell .assistant-compose textarea { width:100%; resize:vertical; min-height:7rem; border:0; padding:.2rem 0; font:inherit; color:var(--ink); background:transparent; }
+.assistant-compose { position:sticky; bottom:.75rem; z-index:2; display:grid; gap:.45rem; border:1px solid var(--line); border-radius:.9rem; padding:.9rem; background:var(--surface); cursor:text; }
+.assistant-compose textarea,[data-theme="dark"] .app-shell .assistant-compose textarea { width:100%; resize:none; min-height:1.8rem; max-height:160px; border:0; padding:.2rem 0; font:inherit; line-height:1.5; color:var(--ink); background:transparent; }
 .app-shell .assistant-compose textarea:focus, [data-theme="dark"] .app-shell .assistant-compose textarea:focus { outline:none; border-color:transparent; box-shadow:none; }
-.assistant-compose > div { display:flex; justify-content:flex-end; }
+.assistant-compose .assistant-compose-tools { display:flex; justify-content:space-between; align-items:center; }
+.app-shell .main-content button.assistant-attach:not(.button):not(.text-button) { width:44px; height:44px; min-height:44px; padding:0; display:grid; place-items:center; border:1px solid var(--line); border-radius:50%; background:transparent; color:var(--ink); }
+[data-theme="dark"] .app-shell .main-content button.assistant-attach:not(.button):not(.text-button) { border-color:#555; background:transparent; color:#eee; }
+.assistant-attach svg { width:20px; height:20px; }
+.assistant-attach-wrap { position:relative; }
+.assistant-file-tip { position:absolute; left:0; bottom:calc(100% + .5rem); width:max-content; padding:.35rem .6rem; border:1px solid var(--line); border-radius:.4rem; background:var(--surface); color:var(--ink); font-size:.8rem; opacity:0; visibility:hidden; pointer-events:none; }
+.assistant-attach:hover + .assistant-file-tip, .assistant-attach:focus-visible + .assistant-file-tip { opacity:1; visibility:visible; }
+[data-theme="dark"] .assistant-file-tip { background:#292929; border-color:#555; color:#eee; }
+.assistant-attachments { display:flex; flex-wrap:wrap; gap:.4rem; max-height:6rem; overflow-y:auto; }
+.assistant-attachment { display:inline-flex; align-items:center; gap:.3rem; max-width:100%; padding:.25rem .5rem; border:1px solid var(--line); border-radius:.5rem; overflow-wrap:anywhere; font-size:.85rem; }
+.app-shell .main-content button.assistant-attachment-remove:not(.button):not(.text-button) { min-height:28px; width:28px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--ink); }
+[data-theme="dark"] .app-shell .main-content button.assistant-attachment-remove:not(.button):not(.text-button) { background:transparent; color:#eee; }
 .app-shell .main-content .assistant-send { width:44px; height:44px; min-height:44px; padding:0; display:grid; place-items:center; border-radius:50%; }
 .assistant-send svg { width:20px; height:20px; }
 .assistant-hint { color:var(--muted); font-size:.82rem; }
