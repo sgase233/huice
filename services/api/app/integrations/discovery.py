@@ -132,16 +132,13 @@ class DiscoveryRepository:
         with self._db.connection() as conn:
             row = conn.execute(
                 """
-                WITH k AS (
-                    SELECT (CASE WHEN hashtext('huice.discovery') < 0
-                                 THEN hashtext('huice.discovery')::bigint + 18446744073709551616
-                                 ELSE hashtext('huice.discovery')::bigint END) AS v
-                )
+                WITH k AS (SELECT hashtext('huice.discovery')::bigint AS v)
                 SELECT EXISTS (
                     SELECT 1 FROM pg_locks, k
                     WHERE pg_locks.locktype = 'advisory'
                       AND pg_locks.granted
-                      AND pg_locks.classid::bigint = (k.v >> 32)
+                      -- int4 的键只占低 32 位：负数按补码落在 objid，高位补 0xFFFFFFFF。
+                      AND pg_locks.classid::bigint = CASE WHEN k.v < 0 THEN 4294967295 ELSE 0 END
                       AND pg_locks.objid::bigint = (k.v & 4294967295)
                 ) AS held
                 """
