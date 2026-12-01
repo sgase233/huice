@@ -499,7 +499,7 @@ def test_extraction_without_any_locatable_sentence_fails_explicitly(
     configure(discovery)
     # 列表页 → 只有这一篇文章；正文里没有任何可定位句式。
     bare_url = "https://www.gov.cn/zhengce/content/2026-11/12/content_bare.htm"
-    bare = page(bare_url, "某某委员会公告\n特此通知。\n")
+    bare = page(bare_url, "某某委员会公告\n经研究，现将有关事项公布如下。\n各有关单位按照既有要求办理，具体安排另行公布。\n本公告未尽事宜，按照国家和本市有关规定执行。\n特此通知。\n")
     list_page = page(
         LIST_URL, "政策文件列表", markup=f'<html><body><a href="{bare_url}">公告</a></body></html>'
     )
