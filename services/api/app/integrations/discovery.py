@@ -331,9 +331,10 @@ class DiscoveryRepository:
             cur.execute(
                 "INSERT INTO discovery_run (id, trigger, started_at, status, late_by_seconds) "
                 "VALUES (%s, %s, %s, 'running', %s) "
+                # 只改「状态」与计数列：started_at / trigger 是守卫锁住的列，
+                # 而且受理时刻本身就是这次运行的真实起点（含排队时长）。
                 "ON CONFLICT (id) DO UPDATE SET "
-                "  status = 'running', started_at = EXCLUDED.started_at, "
-                "  trigger = EXCLUDED.trigger, late_by_seconds = EXCLUDED.late_by_seconds",
+                "  status = 'running', late_by_seconds = EXCLUDED.late_by_seconds",
                 (run_id, trigger, started_at, late_by_seconds),
             )
             cur.execute(
