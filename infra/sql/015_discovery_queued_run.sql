@@ -15,6 +15,15 @@ ALTER TABLE discovery_run DROP CONSTRAINT IF EXISTS discovery_run_status_check;
 ALTER TABLE discovery_run ADD CONSTRAINT discovery_run_status_check
     CHECK (status IN ('queued', 'running', 'succeeded', 'partial_failed', 'failed'));
 
+-- 原约束要求「非 running 就必须有结束时间与终态原因」；queued 是「已受理、还没开跑」，
+-- 这两列都为空是正常的，所以放它一马。
+ALTER TABLE discovery_run DROP CONSTRAINT IF EXISTS discovery_run_finish;
+ALTER TABLE discovery_run ADD CONSTRAINT discovery_run_finish CHECK (
+    (status IN ('queued', 'running') AND finished_at IS NULL AND terminal_reason IS NULL)
+    OR (status <> 'queued' AND status <> 'running'
+        AND finished_at IS NOT NULL AND terminal_reason IS NOT NULL)
+);
+
 CREATE INDEX IF NOT EXISTS discovery_run_queued_idx
     ON discovery_run (started_at DESC) WHERE status = 'queued';
 
