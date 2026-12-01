@@ -1,11 +1,11 @@
-# E2 契约草案：政策发现、运行记录与候选暂存（DISC-01—08）。
+# E2 契约草案：政策发现、运行记录与候选暂存（DISC-01—09）。
 #
 # 这不是现行契约，也不替换 contracts/openapi.yaml：
 #   - 基线是 contracts/openapi.yaml@1.1.0-rc.1（APP_VERSION 与评测指纹锁定的那一版）；
 #   - 不参与 contracts/generate_types.py 的类型生成，不影响 APP_VERSION，也不改冻结指纹；
 #   - 复用现有 schema 一律用相对 ``$ref`` 指向 ./openapi.yaml#/components/...，本文件不复制
 #     它们，以免草案与正式契约各写一份、日后漂移；
-#   - 8 个操作**已经实现**（services/api/app/routes/discovery.py），但尚未并入正式契约，
+#   - 9 个操作**已经实现**（services/api/app/routes/discovery.py），但尚未并入正式契约，
 #     与 E1 的做法一致：草案独立评审，合并后再进 openapi.yaml。
 #
 # 评审路径：M2 逐端点核对 security、必填字段、错误码、候选状态机与旧消费者兼容性 →
@@ -172,6 +172,17 @@ x-e2-errors:
   - code: VERSION_CONFLICT
     status: 409
     when: If-Match 的修订号与当前不符（配置或候选都适用），details.currentRevision 给出当前值。
+  - code: DISCOVERY_DISABLED
+    status: 409
+    when: DISC-09 触发时政策发现处于未启用状态；先启用再抓取，不产生运行记录。
+  - code: RUN_IN_PROGRESS
+    status: 409
+    when: DISC-09 触发时已有一轮运行处于 running；等它结束再看 DISC-03。
+  - code: RATE_LIMITED
+    status: 429
+    when: >-
+      DISC-09 距上一次手动触发（trigger=api）不足 600 秒；响应头带 Retry-After，
+      details.retryAfterSeconds 给出剩余秒数。
   - code: CANDIDATE_STATE_CONFLICT
     status: 409
     when: >-
@@ -443,6 +454,84 @@ paths:
         '400': *e400
         '401': *e401
         '403': *e403
+        '500': *e500
+        '503': *e503
+
+    post:
+      operationId: startDiscoveryRun
+      summary: DISC-09
+      description: >-
+        立即抓取：拉起一次强制运行并**立即返回 202**，不等结果——进度与产出看 DISC-03 的运行记录。
+        运行在子进程里执行，与 systemd 定时器、手工 CLI 共用库层 advisory lock，因此不会叠跑。
+
+        三条前置，任一不满足即拒绝，且不会产生任何运行行：政策发现已启用；当前没有
+        status=running 的运行；距上一次手动触发（trigger=api）至少 600 秒。第三条的剩余秒数写在
+        `Retry-After` 与 `details.retryAfterSeconds` 里，前端据此禁用按钮，而不是反复重试。
+
+        受理后返回 `nextAllowedAt`：下一次手动触发最早可行的时刻（与限频窗口一致）。
+        202 只代表「已受理」——运行可能随后因其它原因很快结束，是否抓到新政策一律以 DISC-03 为准，
+        不能由 202 推断「已经抓到」。
+      tags:
+      - admin
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: 与其它后台写接口一致：restricted 下先过 demo 门禁（同一个 huice_demo_session cookie）；缺失、破损或过期一律 403 DEMO_SESSION_REQUIRED。门禁先于身份判定与请求体解析。
+      parameters:
+      - $ref: ./openapi.yaml#/components/parameters/CsrfToken
+      requestBody:
+        required: false
+        description: 无请求体。抓什么、多久一次由 discovery_settings 决定，本接口不改配置。
+      responses:
+        '202':
+          description: 已受理（不等待运行结束）
+          headers: *e200_headers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveryRunAcceptance'
+              example:
+                status: started
+                trigger: api
+                nextAllowedAt: '2026-12-01T08:10:00Z'
+        '401': *e401
+        '403': *e403
+        '409':
+          description: 政策发现未启用，或已有一轮运行在跑
+          headers: *e_err_headers
+          content:
+            application/json:
+              schema: *e_error
+              examples:
+                disabled:
+                  value:
+                    error:
+                      code: DISCOVERY_DISABLED
+                      message: 政策发现当前未启用，请先启用再抓取。
+                      details: {}
+                    traceId: 11111111-1111-4111-8111-111111111111
+                running:
+                  value:
+                    error:
+                      code: RUN_IN_PROGRESS
+                      message: 已有一轮抓取正在运行，请等待它结束。
+                      details: {}
+                    traceId: 22222222-2222-4222-8222-222222222222
+        '429':
+          description: 手动触发过于频繁（600 秒窗口），响应头带 Retry-After
+          headers: *e_err_headers
+          content:
+            application/json:
+              schema: *e_error
+              example:
+                error:
+                  code: RATE_LIMITED
+                  message: 手动抓取过于频繁，请稍后再试。
+                  details:
+                    retryAfterSeconds: 420
+                traceId: 33333333-3333-4333-8333-333333333333
         '500': *e500
         '503': *e503
 
@@ -1491,3 +1580,22 @@ components:
             maxLength: 500
           - type: 'null'
       description: 丢弃原因，可选，最长 500 字。
+    DiscoveryRunAcceptance:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - trigger
+      - nextAllowedAt
+      properties:
+        status:
+          type: string
+          enum: [started]
+        trigger:
+          type: string
+          enum: [api]
+        nextAllowedAt:
+          $ref: ./openapi.yaml#/components/schemas/Timestamp
+      description: >-
+        「立即抓取」已受理。它**不说明运行结果**：是否抓到新政策、是否失败，一律看 DISC-03 的
+        运行记录；nextAllowedAt 是下一次手动触发最早可行的时刻（600 秒限频窗口）。

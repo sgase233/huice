@@ -829,6 +829,15 @@ class DiscoverySourceStatus(WireModel):
     message: str | None = None
 
 
+class DiscoveryRunAcceptance(WireModel):
+    """「立即抓取」已受理：跑没跑完、跑出什么，看运行记录（DISC-03）。"""
+
+    status: Literal["started"]
+    trigger: Literal["api"]
+    #: 本次触发之后，下一次手动触发最早可行的时刻（限频窗口）。
+    next_allowed_at: AwareDatetime
+
+
 class DiscoveryRun(WireModel):
     id: UUID
     started_at: AwareDatetime

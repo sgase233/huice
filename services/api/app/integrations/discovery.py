@@ -120,6 +120,24 @@ class DiscoveryRepository:
 
     # ------------------------------------------------------------- 运行记录
 
+    def latest_run(self, *, trigger: str | None = None) -> dict[str, Any] | None:
+        """最近一条运行记录（可按触发方式过滤）。
+
+        「立即抓取」用它判断两件事：有没有正在跑的运行（``status='running'``），以及
+        上一次人工触发是什么时候（限频用 ``trigger='api'`` 查）。查询走
+        ``(started_at, id)`` 倒序，与 ``list_runs`` 的排序一致。
+        """
+
+        where = "WHERE trigger = %s" if trigger else ""
+        params: tuple[Any, ...] = (trigger,) if trigger else ()
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT {_RUN_COLUMNS} FROM discovery_run {where} "
+                "ORDER BY started_at DESC, id DESC LIMIT 1",
+                params,
+            )
+            return cur.fetchone()
+
     def list_runs(self, *, cursor: str | None, limit: int) -> dict[str, Any]:
         fingerprint = "runs"
         params: list[Any] = []

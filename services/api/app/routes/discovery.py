@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -60,6 +60,7 @@ from ..schemas import (
     Criterion,
     DiscoveryLimits,
     DiscoveryRun,
+    DiscoveryRunAcceptance,
     DiscoveryRunList,
     DiscoverySettings,
     DiscoverySettingsUpdate,
@@ -184,6 +185,56 @@ def list_discovery_runs(
     page = request.app.state.discovery.list_runs(cursor=cursor, limit=limit)
     return DiscoveryRunList(
         items=[_run_of(row) for row in page["items"]], next_cursor=page["next_cursor"]
+    )
+
+
+#: 两次「立即抓取」之间的最小间隔：连续点击会把政府站点与本机资源一起压垮。
+MANUAL_TRIGGER_MIN_INTERVAL_SECONDS = 600
+
+
+@router.post(
+    "/discovery/runs",
+    status_code=202,
+    response_model=DiscoveryRunAcceptance,
+    operation_id="startDiscoveryRun",
+    summary="DISC-09",
+)
+def start_discovery_run(request: Request) -> DiscoveryRunAcceptance:
+    """立即抓取：拉起一次强制运行，不等结果（进度看 DISC-03 的运行记录）。
+
+    前置三条：审核员写权限（含 CSRF）、发现功能已启用、当前没有运行在跑；再加一条限频。
+    运行本身在子进程里跑，与定时器共用库层 advisory lock，所以不会叠跑。
+    """
+
+    require_reviewer_write(request)
+    discovery = request.app.state.discovery
+    settings_row = discovery.get_settings()
+    if not settings_row["enabled"]:
+        raise ApiProblem(409, "DISCOVERY_DISABLED", "政策发现当前未启用，请先启用再抓取。")
+
+    latest = discovery.latest_run()
+    if latest is not None and latest["status"] == "running":
+        raise ApiProblem(409, "RUN_IN_PROGRESS", "已有一轮抓取正在运行，请等待它结束。")
+
+    now = datetime.now(timezone.utc)
+    last_manual = discovery.latest_run(trigger="api")
+    if last_manual is not None:
+        elapsed = (now - last_manual["started_at"]).total_seconds()
+        if elapsed < MANUAL_TRIGGER_MIN_INTERVAL_SECONDS:
+            retry_after = int(MANUAL_TRIGGER_MIN_INTERVAL_SECONDS - elapsed) + 1
+            raise ApiProblem(
+                429,
+                "RATE_LIMITED",
+                "手动抓取过于频繁，请稍后再试。",
+                {"retryAfterSeconds": retry_after},
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    request.app.state.discovery_launcher()
+    return DiscoveryRunAcceptance(
+        status="started",
+        trigger="api",
+        next_allowed_at=now + timedelta(seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS),
     )
 
 

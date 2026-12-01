@@ -29,9 +29,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.discovery", description="政策发现 CLI")
     parser.add_argument(
         "--trigger",
-        choices=("timer", "cli"),
+        choices=("timer", "cli", "api"),
         default="cli",
-        help="记进运行记录的触发方式（timer = systemd 定时；cli = 人工执行）",
+        help=(
+            "记进运行记录的触发方式（timer = systemd 定时；cli = 人工执行；"
+            "api = 后台「立即抓取」拉起）"
+        ),
     )
     parser.add_argument(
         "--force",
