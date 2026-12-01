@@ -497,9 +497,14 @@ def test_extraction_without_any_locatable_sentence_fails_explicitly(
     """正文里没有可定位句式时仍然如实失败——初稿兜底不是「一定能出草稿」。"""
 
     configure(discovery)
-    bare = page(ARTICLE_URL, "某某委员会公告\n特此通知。\n")
+    # 列表页 → 只有这一篇文章；正文里没有任何可定位句式。
+    bare_url = "https://www.gov.cn/zhengce/content/2026-11/12/content_bare.htm"
+    bare = page(bare_url, "某某委员会公告\n特此通知。\n")
+    list_page = page(
+        LIST_URL, "政策文件列表", markup=f'<html><body><a href="{bare_url}">公告</a></body></html>'
+    )
     outcome = make_runner(
-        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: bare}), llm=EmptyLlm()
+        db, discovery, FakeFetcher({LIST_URL: list_page, bare_url: bare}), llm=EmptyLlm()
     ).run(trigger="timer")
 
     assert outcome.reason == "completed"

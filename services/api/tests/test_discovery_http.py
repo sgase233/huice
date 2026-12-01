@@ -982,11 +982,15 @@ def test_submit_refuses_a_candidate_whose_extraction_failed(
 ):
     # 正文里没有任何可定位句式，才真的落 extraction_failed；有句式时会给机器初稿。
     configure(app_db.state.discovery)
-    bare = page(ARTICLE_URL, "某某委员会公告\n特此通知。\n")
+    bare_url = "https://www.gov.cn/zhengce/content/2026-11/12/content_bare.htm"
+    bare = page(bare_url, "某某委员会公告\n特此通知。\n")
+    list_page = page(
+        LIST_URL, "政策文件列表", markup=f'<html><body><a href="{bare_url}">公告</a></body></html>'
+    )
     make_runner(
         app_db.state.db,
         app_db.state.discovery,
-        FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: bare}),
+        FakeFetcher({LIST_URL: list_page, bare_url: bare}),
         llm=EmptyLlm(),
     ).run(trigger="timer")
     [candidate] = _candidates(database_url_schema)
