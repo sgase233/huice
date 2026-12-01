@@ -44,6 +44,7 @@ export default function AssistantDemoPage() {
   const [fileError, setFileError] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const newChatDialog = useRef<HTMLDialogElement>(null);
   const originRef = useRef<HTMLButtonElement | null>(null);
   const closingRef = useRef(false);
   const draftScroll = useRef<HTMLDivElement>(null);
@@ -76,6 +77,11 @@ export default function AssistantDemoPage() {
     return () => animation.cancel();
   }, [activeDraft]);
   function chooseExample(example: string) { setInput(example); inputRef.current?.focus(); }
+  function newChat() {
+    setMessages([]); setSource(''); setPending(''); setInput(''); setFiles([]); setFileError(''); setStatus(null);
+    if (fileRef.current) fileRef.current.value = '';
+    newChatDialog.current?.close();
+  }
   function send(event: FormEvent) {
     event.preventDefault(); const text = input.trim(); if (!text && !files.length) return;
     let answer: string;
@@ -130,7 +136,7 @@ export default function AssistantDemoPage() {
   return <section className="assistant-page page-block">
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
     <div className="assistant-layout"><section className="assistant-conversation" aria-label="助手对话">
-      <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
+      <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><div className="assistant-heading-actions"><span>示例数据</span><button type="button" className="assistant-new-chat" onClick={() => newChatDialog.current?.showModal()}>新建会话</button></div></div>
       <div ref={messagesList} className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => message.role === 'assistant' ? <AssistantReply key={index} message={message} onOpen={button => openDraft(index, button)} /> : <div className="assistant-message is-user" key={index}><div>{message.text && <p>{message.text}</p>}{message.attachments && <p className="assistant-message-files">附件（未发送）：{message.attachments.join('、')}</p>}</div></div>)}</div>
       {status && <div key={status.id} className="assistant-toast" role="status">{status.text}</div>}
       <div className="assistant-composer-area"><div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} onClick={() => chooseExample(example)}>{example}</button>)}</div>
@@ -141,6 +147,7 @@ export default function AssistantDemoPage() {
         <div className="assistant-compose-tools"><div className="assistant-attach-wrap"><input ref={fileRef} type="file" accept=".txt,.pdf,text/plain,application/pdf,image/*" multiple hidden onChange={event => { const chosen = Array.from(event.target.files ?? []); const valid = chosen.filter(file => (/\.(txt|pdf|png|jpe?g|gif|webp|bmp|svg|avif|heic|heif)$/i.test(file.name) || file.type.startsWith('image/'))); setFiles(current => [...current, ...valid]); setFileError(valid.length === chosen.length ? '' : '仅支持 TXT、PDF 和图片文件。'); event.target.value = ''; }} /><button type="button" className="assistant-attach" aria-label="添加文件" aria-describedby="assistant-file-tip" onClick={() => fileRef.current?.click()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button><span role="tooltip" id="assistant-file-tip" className="assistant-file-tip">支持 TXT、PDF 和图片文件</span></div><button className="button assistant-send" type="submit" aria-label="发送" disabled={!input.trim() && !files.length}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button></div>
       </form></div>
     </section></div>
+    <dialog ref={newChatDialog} className="assistant-new-chat-dialog" aria-labelledby="new-chat-title" aria-describedby="new-chat-description"><h2 id="new-chat-title">新建会话？</h2><p id="new-chat-description">当前对话和未保存的草稿将被清空，已模拟保存的画像保留。</p><div className="assistant-new-chat-actions"><button type="button" autoFocus onClick={() => newChatDialog.current?.close()}>取消</button><button type="button" onClick={newChat}>确定</button></div></dialog>
     <dialog ref={dialogRef} className="assistant-draft" aria-labelledby="assistant-draft-title" onClose={() => setActiveDraft(null)} onCancel={event => { event.preventDefault(); closeDraft(); }}>
       {draft && <><div className="assistant-draft-scroll" ref={draftScroll} onScroll={syncItem}><div className="assistant-heading"><div><h2 id="assistant-draft-title">画像草稿</h2><p>选择需要保存的字段</p></div><button type="button" className="assistant-draft-close" aria-label="关闭" onClick={closeDraft}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>
       <p className="assistant-hint">以下数值均为模拟数据，确认前请核对。</p>{draft.map((item, index) => <div className="assistant-item" key={item.key}><label className="inline-check"><input type="checkbox" checked={item.selected} onChange={event => update(index, { selected: event.target.checked })} />{item.label}</label><p className="assistant-meta">2026 年 · 人民币</p><p className="assistant-meta">模拟原值：{saved[item.key]} 元</p><label>建议值（元）<input aria-label={`${item.label}建议值（元）`} value={item.value} inputMode="decimal" onChange={event => update(index, { value: event.target.value })} /></label><details><summary>查看来源</summary><p>{item.source}</p></details></div>)}{invalid && <p className="form-error" role="alert">所选金额请输入非负数字，最多保留两位小数。</p>}<div className="assistant-actions"><button className="button" disabled={!selected.length || invalid} onClick={save}>保存</button></div><p className="assistant-hint">一次确认模拟整批保存，仅覆盖勾选的字段及对应期间。</p></div><nav className="assistant-draft-index" aria-label="草稿项目索引">{draft.map((item, index) => <button type="button" key={item.key} className="assistant-index-button" aria-label={`跳转到${item.label}`} aria-current={activeItem === index ? 'location' : undefined} onClick={() => selectItem(index)}><span className="assistant-index-label">{item.label}</span><span className="assistant-index-line" /></button>)}</nav></>}

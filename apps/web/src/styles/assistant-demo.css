@@ -33,6 +33,20 @@
 .assistant-heading h2 { font-size:1rem; margin:0 0 .2rem; }
 .assistant-heading p,.assistant-heading > span { margin:0; color:var(--muted); font-size:.82rem; }
 .assistant-heading > span { white-space:nowrap; }
+.assistant-heading-actions { display:grid; justify-items:end; gap:.5rem; color:var(--muted); font-size:.82rem; }
+.app-shell .main-content button.assistant-new-chat:not(.button):not(.text-button) { min-height:32px; padding:.3rem .8rem; border:1px solid var(--line); border-radius:999px; background:var(--surface); color:var(--ink); font-size:.8rem; }
+[data-theme="dark"] .app-shell .main-content button.assistant-new-chat:not(.button):not(.text-button) { background:#202020; border-color:#555; color:#eee; }
+.assistant-new-chat-dialog { width:min(400px, calc(100% - 2rem)); padding:1.5rem; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); animation:assistant-pop .3s cubic-bezier(.16, 1, .3, 1) both; }
+.assistant-new-chat-dialog::backdrop { background:rgb(0 0 0 / .55); }
+[data-theme="dark"] .assistant-new-chat-dialog { --surface:#202020; --ink:#eee; --muted:#b7b7b7; --line:#414141; }
+.assistant-new-chat-dialog h2 { margin:0 0 .5rem; }
+.assistant-new-chat-dialog p { color:var(--muted); }
+.assistant-new-chat-actions { display:flex; justify-content:flex-end; gap:.6rem; }
+.app-shell .main-content .assistant-new-chat-actions button:not(.button):not(.text-button) { min-height:40px; padding:.5rem .95rem; border:1px solid #e8b9b9; border-radius:.6rem; background:transparent; color:#b12525; }
+[data-theme="dark"] .app-shell .main-content .assistant-new-chat-actions button:not(.button):not(.text-button) { background:transparent; border-color:#814c4c; color:#ff9b9b; }
+.app-shell .main-content .assistant-new-chat-actions button:hover:not(:disabled) { background:#fff0f0; }
+[data-theme="dark"] .app-shell .main-content .assistant-new-chat-actions button:hover:not(:disabled) { background:#3a2424; color:#ffb3b3; }
+@media (prefers-reduced-motion:reduce) { .assistant-new-chat-dialog { animation:none; } }
 .assistant-messages { flex:1; min-height:15rem; max-height:28rem; overflow-y:auto; padding:2rem 0 1rem; display:grid; align-content:start; gap:1.5rem; scrollbar-color:var(--line) transparent; }
 .assistant-message { display:flex; align-items:flex-start; gap:.75rem; min-width:0; }
 .assistant-avatar { width:2rem; height:2rem; flex:none; display:grid; place-items:center; border:1px solid var(--line); background:var(--surface); border-radius:.55rem; font-size:.8rem; font-weight:700; }

@@ -1,5 +1,29 @@
 import { test, expect } from '@playwright/test';
 
+test('新建会话需要确认，取消保留内容，确认清空对话', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.goto('/#assistant');
+  const input = page.getByLabel('输入企业情况');
+  await input.fill('研发费用 12 万元');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await page.getByRole('button', { name: '新建会话' }).click();
+  const dialog = page.getByRole('dialog', { name: '新建会话？' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(page.locator('.assistant-message.is-user')).toContainText('研发费用 12 万元');
+  await input.fill('未发送内容');
+  await page.getByRole('button', { name: '新建会话' }).click();
+  await dialog.getByRole('button', { name: '确定' }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.assistant-message.is-user')).toHaveCount(0);
+  await expect(page.getByLabel('助手正在思考')).toHaveCount(0);
+  await input.fill('@惠说惠做');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByText('请先使用页面提供的示例输入企业情况，再进行整理。')).toBeVisible();
+});
+
 test('发送消息后回到对话底部并跟随最新回复', async ({ page }) => {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
   await page.goto('/#assistant');
