@@ -1,5 +1,21 @@
 import { test, expect } from '@playwright/test';
 
+test('发送消息后回到对话底部并跟随最新回复', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.goto('/#assistant');
+  const input = page.getByLabel('输入企业情况');
+  const send = page.getByRole('button', { name: '发送', exact: true });
+  for (let i = 0; i < 8; i++) { await input.fill(`消息${i}`); await send.click(); }
+  const list = page.locator('.assistant-messages');
+  await list.evaluate(element => { element.scrollTop = 0; });
+  await input.fill('最新消息');
+  await send.click();
+  await expect.poll(() => list.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(2);
+  await expect(page.getByText('最新消息')).toBeVisible();
+  await expect.poll(() => list.evaluate(element => element.querySelectorAll('[aria-busy="true"]').length), { timeout: 6000 }).toBe(0);
+  await expect.poll(() => list.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(2);
+});
+
 test('助手先思考再逐字回复，连续消息各自完成', async ({ page }) => {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
   await page.goto('/#assistant');
