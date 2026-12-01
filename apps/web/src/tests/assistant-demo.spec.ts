@@ -1,5 +1,32 @@
 import { test, expect } from '@playwright/test';
 
+test('输入区聚焦无边框提示，圆形箭头发送按钮保留动效', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo-test', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.goto('/#assistant');
+  const input = page.getByLabel('输入企业情况');
+  const form = page.locator('.assistant-compose');
+  const button = page.getByRole('button', { name: '发送', exact: true });
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await input.blur();
+    const border = await form.evaluate(element => getComputedStyle(element).borderColor);
+    await input.focus();
+    await expect(input).toHaveCSS('box-shadow', 'none');
+    await expect(input).toHaveCSS('outline-style', 'none');
+    await expect(form).toHaveCSS('border-color', border);
+    await expect(form).toHaveCSS('outline-style', 'none');
+  }
+  await expect(page.getByText('Enter 发送 · Shift + Enter 换行')).toHaveCount(0);
+  await expect(button).toHaveCSS('border-radius', '50%');
+  await expect(button.locator('svg')).toBeVisible();
+  await input.fill('测试');
+  await button.dispatchEvent('pointerdown', { button: 0, clientX: 5, clientY: 5, pointerType: 'mouse' });
+  await expect(button).toHaveClass(/is-rippling/);
+  await expect(button).toHaveCSS('transition-property', /scale/);
+  await button.click();
+  await expect(page.locator('.assistant-message.is-user')).toContainText('测试');
+});
+
 test('助手演示模拟追问、选择保存和丢弃，且不写入真实画像', async ({ page }) => {
   const writes: string[] = [];
   page.on('request', request => { if (/\/api\/v1\//.test(request.url()) && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url()); });

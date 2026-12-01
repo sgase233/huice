@@ -24,10 +24,11 @@
 .app-shell .main-content .assistant-examples .text-button:hover:not(:disabled) { border-color:var(--muted); background:var(--canvas); }
 .assistant-compose { display:grid; gap:.45rem; border:1px solid var(--line); border-radius:.9rem; padding:.9rem; background:var(--surface); cursor:text; }
 .assistant-compose textarea,[data-theme="dark"] .app-shell .assistant-compose textarea { width:100%; resize:vertical; min-height:7rem; border:0; padding:.2rem 0; font:inherit; color:var(--ink); background:transparent; }
-.assistant-compose textarea:focus { outline:none; box-shadow:none; }
-.assistant-compose:focus-within { border-color:var(--focus); outline:2px solid var(--focus); outline-offset:2px; }
-.assistant-compose > div { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
-.assistant-compose > div span,.assistant-hint { color:var(--muted); font-size:.82rem; }
+.app-shell .assistant-compose textarea:focus, [data-theme="dark"] .app-shell .assistant-compose textarea:focus { outline:none; border-color:transparent; box-shadow:none; }
+.assistant-compose > div { display:flex; justify-content:flex-end; }
+.app-shell .main-content .assistant-send { width:44px; height:44px; min-height:44px; padding:0; display:grid; place-items:center; border-radius:50%; }
+.assistant-send svg { width:20px; height:20px; }
+.assistant-hint { color:var(--muted); font-size:.82rem; }
 .assistant-hint { margin:1rem 0; }
 .assistant-item { padding:1rem 0; border-bottom:1px solid var(--line); }
 .assistant-meta { color:var(--muted); font-size:.85rem; margin:.35rem 0; }
