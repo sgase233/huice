@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import EyeTracker from '../components/EyeTracker';
 import '../styles/eye-tracker.css';
 import '../styles/assistant-demo.css';
@@ -11,6 +11,8 @@ export default function AssistantDemoPage() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const originRef = useRef<HTMLButtonElement | null>(null);
+  const closingRef = useRef(false);
   const draftScroll = useRef<HTMLDivElement>(null);
   const [activeItem, setActiveItem] = useState(0);
   const [activeDraft, setActiveDraft] = useState<number | null>(null);
@@ -21,6 +23,17 @@ export default function AssistantDemoPage() {
   const [status, setStatus] = useState<{ text: string; id: number } | null>(null);
   useEffect(() => { messagesEnd.current?.scrollIntoView({ block: 'nearest' }); }, [messages]);
   useEffect(() => { if (!status) return; const timer = window.setTimeout(() => setStatus(null), 3000); return () => window.clearTimeout(timer); }, [status]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (activeDraft === null || !dialog || dialog.open) return;
+    dialog.showModal();
+    const origin = originRef.current?.getBoundingClientRect();
+    const target = dialog.getBoundingClientRect();
+    if (!origin || !target.width || !target.height || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const transform = `translate(${origin.left - target.left}px, ${origin.top - target.top}px) scale(${origin.width / target.width}, ${origin.height / target.height})`;
+    const animation = dialog.animate([{ transform, opacity: .55 }, { transform: 'none', opacity: 1 }], { duration: 380, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+    return () => animation.cancel();
+  }, [activeDraft]);
   function chooseExample(example: string) { setInput(example); inputRef.current?.focus(); }
   function send(event: FormEvent) {
     event.preventDefault(); const text = input.trim(); if (!text) return;
@@ -46,8 +59,20 @@ export default function AssistantDemoPage() {
   const selected = draft?.filter(item => item.selected) ?? [];
   const invalid = selected.some(item => !/^\d+(\.\d{1,2})?$/.test(item.value));
   function update(index: number, changes: Partial<Item>) { setMessages(current => current.map((message, i) => i === activeDraft ? { ...message, draft: message.draft?.map((item, j) => j === index ? { ...item, ...changes } : item) } : message)); }
-  function save() { if (!selected.length || invalid) return; setSaved(current => ({ ...current, ...Object.fromEntries(selected.map(item => [item.key, item.value])) })); setStatus({ text: `已模拟保存 ${selected.length} 项`, id: Date.now() }); dialogRef.current?.close(); }
-  function openDraft(index: number) { setActiveItem(0); setActiveDraft(index); dialogRef.current?.showModal(); }
+  function closeDraft() {
+    const dialog = dialogRef.current;
+    if (!dialog?.open || closingRef.current) return;
+    dialog.getAnimations().forEach(animation => animation.cancel());
+    const origin = originRef.current?.getBoundingClientRect();
+    const target = dialog.getBoundingClientRect();
+    if (!origin || !target.width || !target.height || matchMedia('(prefers-reduced-motion: reduce)').matches) { dialog.close(); return; }
+    closingRef.current = true;
+    const transform = `translate(${origin.left - target.left}px, ${origin.top - target.top}px) scale(${origin.width / target.width}, ${origin.height / target.height})`;
+    const animation = dialog.animate([{ transform: 'none', opacity: 1 }, { transform, opacity: .55 }], { duration: 220, easing: 'cubic-bezier(.4, 0, 1, 1)' });
+    void animation.finished.then(() => { dialog.close(); closingRef.current = false; }, () => { closingRef.current = false; });
+  }
+  function save() { if (!selected.length || invalid) return; setSaved(current => ({ ...current, ...Object.fromEntries(selected.map(item => [item.key, item.value])) })); setStatus({ text: `已模拟保存 ${selected.length} 项`, id: Date.now() }); closeDraft(); }
+  function openDraft(index: number, button: HTMLButtonElement) { originRef.current = button; setActiveItem(0); setActiveDraft(index); }
   function selectItem(index: number) {
     setActiveItem(index);
     draftScroll.current?.querySelectorAll<HTMLElement>('.assistant-item')[index]?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
@@ -63,13 +88,13 @@ export default function AssistantDemoPage() {
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
     <div className="assistant-layout"><section className="assistant-conversation" aria-label="助手对话">
       <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
-      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}<p>{message.text}</p>{message.draft && <button type="button" className="assistant-draft-card" onClick={() => openDraft(index)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
+      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}<p>{message.text}</p>{message.draft && <button type="button" className="assistant-draft-card" onClick={event => openDraft(index, event.currentTarget)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
       {status && <div key={status.id} className="assistant-toast" role="status">{status.text}</div>}
       <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} onClick={() => chooseExample(example)}>{example}</button>)}</div>
       <form onSubmit={send} className="assistant-compose" onClick={event => { if (event.target instanceof HTMLElement && !event.target.closest('button')) inputRef.current?.focus(); }}><textarea aria-label="输入企业情况" ref={inputRef} id="assistant-input" rows={3} value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="选择示例，或输入 @惠说惠做" /><div className="assistant-compose-tools"><button className="button assistant-send" type="submit" aria-label="发送" disabled={!input.trim()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button></div></form>
     </section></div>
-    <dialog ref={dialogRef} className="assistant-draft" aria-labelledby="assistant-draft-title" onClose={() => setActiveDraft(null)}>
-      {draft && <><div className="assistant-draft-scroll" ref={draftScroll} onScroll={syncItem}><div className="assistant-heading"><div><h2 id="assistant-draft-title">画像草稿</h2><p>选择需要保存的字段</p></div><button type="button" className="assistant-draft-close" aria-label="关闭" onClick={() => dialogRef.current?.close()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>
+    <dialog ref={dialogRef} className="assistant-draft" aria-labelledby="assistant-draft-title" onClose={() => setActiveDraft(null)} onCancel={event => { event.preventDefault(); closeDraft(); }}>
+      {draft && <><div className="assistant-draft-scroll" ref={draftScroll} onScroll={syncItem}><div className="assistant-heading"><div><h2 id="assistant-draft-title">画像草稿</h2><p>选择需要保存的字段</p></div><button type="button" className="assistant-draft-close" aria-label="关闭" onClick={closeDraft}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>
       <p className="assistant-hint">以下数值均为模拟数据，确认前请核对。</p>{draft.map((item, index) => <div className="assistant-item" key={item.key}><label className="inline-check"><input type="checkbox" checked={item.selected} onChange={event => update(index, { selected: event.target.checked })} />{item.label}</label><p className="assistant-meta">2026 年 · 人民币</p><p className="assistant-meta">模拟原值：{saved[item.key]} 元</p><label>建议值（元）<input aria-label={`${item.label}建议值（元）`} value={item.value} inputMode="decimal" onChange={event => update(index, { value: event.target.value })} /></label><details><summary>查看来源</summary><p>{item.source}</p></details></div>)}{invalid && <p className="form-error" role="alert">所选金额请输入非负数字，最多保留两位小数。</p>}<div className="assistant-actions"><button className="button" disabled={!selected.length || invalid} onClick={save}>模拟保存 {selected.length} 项</button></div><p className="assistant-hint">一次确认模拟整批保存，仅覆盖勾选的字段及对应期间。</p></div><nav className="assistant-draft-index" aria-label="草稿项目索引">{draft.map((item, index) => <button type="button" key={item.key} className="assistant-index-button" aria-label={`跳转到${item.label}`} aria-current={activeItem === index ? 'location' : undefined} onClick={() => selectItem(index)}><span className="assistant-index-label">{item.label}</span><span className="assistant-index-line" /></button>)}</nav></>}
     </dialog>
   </section>;

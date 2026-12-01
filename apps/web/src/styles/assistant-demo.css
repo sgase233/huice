@@ -3,7 +3,7 @@
 .assistant-notice strong { color:var(--ink); white-space:nowrap; }
 .assistant-layout { display:grid; grid-template-columns:minmax(0,760px); justify-content:center; gap:2rem; align-items:start; }
 .assistant-conversation { min-width:0; padding-top:1.7rem; }
-.assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:0; overflow:hidden; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
+.assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:0; overflow:hidden; transform-origin:top left; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
 .assistant-draft-scroll { max-height:calc(100vh - 2rem); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; padding:1.5rem 1.5rem 1.5rem 4rem; }
 .assistant-draft-scroll::-webkit-scrollbar { display:none; }
 .app-shell .main-content button.assistant-draft-close:not(.button):not(.text-button) { width:40px; height:40px; min-height:40px; flex:none; display:grid; place-items:center; padding:0; border:1px solid var(--line); border-radius:50%; background:transparent; color:var(--ink); }

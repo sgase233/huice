@@ -28,6 +28,13 @@ test('输入区聚焦无边框提示，圆形箭头发送按钮保留动效', as
 });
 
 test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继续对话', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (this.classList.contains('assistant-draft')) (window as any).draftMotion = [...((window as any).draftMotion || []), { frames, options }];
+      return original.call(this, frames, options);
+    };
+  });
   const writes: string[] = [];
   page.on('request', request => { if (/\/api\/v1\//.test(request.url()) && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url()); });
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo-test', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
@@ -46,6 +53,7 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await card.click();
   const dialog = page.getByRole('dialog', { name: '画像草稿' });
   await expect(dialog).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).draftMotion?.length)).toBe(1);
   const indexBox = await dialog.getByRole('navigation', { name: '草稿项目索引' }).boundingBox();
   const dialogBox = await dialog.boundingBox();
   expect(indexBox!.x).toBeLessThan(dialogBox!.x + dialogBox!.width / 2);
@@ -53,6 +61,8 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await dialog.getByLabel('研发费用建议值（元）').fill('130000');
   await expect(dialog.getByText('丢弃草稿')).toHaveCount(0);
   await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(await page.evaluate(() => (window as any).draftMotion[1].options.duration)).toBe(220);
   await send('2026 年研发费用 12 万元，营业收入 300 万元');
   await expect(page.getByRole('button', { name: /画像草稿/ })).toHaveCount(1);
   await send('@惠说惠做');
