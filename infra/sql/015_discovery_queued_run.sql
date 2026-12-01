@@ -24,6 +24,43 @@ ALTER TABLE discovery_run ADD CONSTRAINT discovery_run_finish CHECK (
         AND finished_at IS NOT NULL AND terminal_reason IS NOT NULL)
 );
 
+-- 接管：queued → running 需要把 started_at/trigger 改成真实开跑时间，原守卫只允许改
+-- 状态与计数；另外启动器失败时要能删掉那行 queued（原守卫一律禁止删除）。
+CREATE OR REPLACE FUNCTION guard_discovery_run_update() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.id <> OLD.id THEN
+        RAISE EXCEPTION '发现运行的主键不允许修改（run %）', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.status = 'queued' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.started_at <> OLD.started_at
+       OR NEW.trigger <> OLD.trigger THEN
+        RAISE EXCEPTION '发现运行只允许更新状态与计数（run %）', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION guard_discovery_run_delete() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.status = 'queued' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '运行记录不允许删除（run %）', OLD.id
+        USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS discovery_run_no_delete ON discovery_run;
+CREATE TRIGGER discovery_run_no_delete
+    BEFORE DELETE ON discovery_run
+    FOR EACH ROW EXECUTE FUNCTION guard_discovery_run_delete();
+
 CREATE INDEX IF NOT EXISTS discovery_run_queued_idx
     ON discovery_run (started_at DESC) WHERE status = 'queued';
 

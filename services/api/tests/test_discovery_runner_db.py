@@ -1475,10 +1475,10 @@ def test_a_queued_manual_run_is_adopted_by_the_runner(db, discovery, database_ur
     assert outcome.ran
     row = query_one(
         database_url_schema,
-        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        "SELECT status FROM discovery_run WHERE id = %s",
         (run_id,),
     )
-    assert row["status"] in {"succeeded", "partial_failed", "failed"}
+    assert row[0] in {"succeeded", "partial_failed", "failed"}
 
 
 def test_a_queued_run_is_closed_as_skipped_when_the_lock_is_taken(
@@ -1507,5 +1507,4 @@ def test_a_queued_run_is_closed_as_skipped_when_the_lock_is_taken(
         "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
         (run_id,),
     )
-    assert row["status"] == "failed"
-    assert row["terminal_reason"] == "lock_lost"
+    assert row == ("failed", "lock_lost")

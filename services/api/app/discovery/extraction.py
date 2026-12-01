@@ -111,7 +111,9 @@ def _fallback_criteria(
             CriterionInput(
                 id=uuid5(NAMESPACE_URL, f"{source_id}:{sentence}"),
                 title=f"{label}（机器初稿）",
-                review_finding="机器初稿：按句式定位到原句，条件写法需人工确认后才能发布。",
+                # reviewFinding 在契约里是枚举（none | conflict），不承载说明文字；
+                # 「机器初稿」由标题后缀与候选详情的 extractionMode 表达。
+                review_finding="none",
                 spans=(
                     SourceSpanCheck(
                         source_id=source_id,
