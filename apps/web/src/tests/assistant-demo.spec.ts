@@ -23,7 +23,8 @@ test('输入框自适应高度，附件选择和模拟发送可用', async ({ pa
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
   await page.setViewportSize({ width: 375, height: 700 });
   await page.goto('/#assistant');
-  await expect(page.locator('.assistant-compose')).toHaveCSS('position', 'sticky');
+  await expect(page.locator('.assistant-composer-area')).toHaveCSS('position', 'sticky');
+  await expect(page.locator('.assistant-composer-area .assistant-examples')).toBeVisible();
   const input = page.getByLabel('输入企业情况');
   const initialHeight = (await input.boundingBox())!.height;
   await input.fill('第一行\n第二行\n第三行');
