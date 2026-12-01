@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,9 @@ class StubDiscovery:
         self.can_claim = can_claim
         self.last_manual = last_manual
         self.claimed: datetime | None = None
+        self.queued: list[tuple] = []
+        self.dropped: list = []
+        self.released: list = []
 
     def get_settings(self) -> dict:
         return {"enabled": self.enabled}
@@ -67,6 +71,15 @@ class StubDiscovery:
 
     def manual_trigger_at(self) -> datetime | None:
         return self.last_manual
+
+    def queue_run(self, *, run_id, trigger: str, accepted_at: datetime) -> None:
+        self.queued.append((run_id, trigger))
+
+    def drop_queued_run(self, *, run_id) -> None:
+        self.dropped.append(run_id)
+
+    def release_manual_trigger(self, *, claimed_at: datetime) -> None:
+        self.released.append(claimed_at)
 
 
 def _run_row(*, trigger: str, seconds_ago: float, status: str = "succeeded") -> dict:
@@ -95,10 +108,10 @@ def reviewer(app, accounts):
 
 @pytest.fixture
 def launcher(app):
-    calls: list[int] = []
+    calls: list = []
 
-    def record() -> None:
-        calls.append(1)
+    def record(run_id) -> None:
+        calls.append(run_id)
 
     app.state.discovery_launcher = record
     return calls
@@ -120,9 +133,11 @@ def test_a_manual_run_is_accepted_and_launched_once(app, reviewer, launcher):
     body = response.json()
     assert body["status"] == "started"
     assert body["trigger"] == "api"
+    assert body["runId"] == str(launcher[0])
     next_allowed = datetime.fromisoformat(body["nextAllowedAt"].replace("Z", "+00:00"))
     assert timedelta(seconds=WINDOW - 5) < next_allowed - datetime.now(timezone.utc)
-    assert launcher == [1]
+    assert len(launcher) == 1
+    assert app.state.discovery.queued == [(launcher[0], "api")]
 
 
 def test_a_disabled_discovery_is_rejected_without_launching(app, reviewer, launcher):
@@ -172,7 +187,7 @@ def test_a_stale_running_record_does_not_block_recovery(app, reviewer, launcher)
     )
 
     assert _start(reviewer).status_code == 202
-    assert launcher == [1]
+    assert len(launcher) == 1
 
 
 def test_an_old_running_record_still_blocks_while_the_lock_is_held(app, reviewer, launcher):
@@ -211,7 +226,7 @@ def test_the_window_only_counts_manual_triggers(app, reviewer, launcher):
     app.state.discovery = StubDiscovery(runs=[_run_row(trigger="timer", seconds_ago=10)])
 
     assert _start(reviewer).status_code == 202
-    assert launcher == [1]
+    assert len(launcher) == 1
 
 
 # ------------------------------------------------------------------ 鉴权
@@ -253,13 +268,23 @@ def test_the_launcher_points_at_the_repository_root_and_the_api_package(monkeypa
 
     monkeypatch.setattr(trigger.subprocess, "Popen", fake_popen)
 
-    trigger.spawn_forced_run()
+    run_id = uuid4()
+    trigger.spawn_forced_run(run_id)
 
     assert Path(captured["kwargs"]["cwd"]) == trigger.REPO_ROOT
     assert Path(captured["kwargs"]["cwd"]).name != "services"
     assert Path(captured["kwargs"]["env"]["PYTHONPATH"]) == trigger._API_DIR
     assert (Path(captured["kwargs"]["env"]["PYTHONPATH"]) / "app" / "discovery").is_dir()
-    assert captured["args"][1:] == ["-m", "app.discovery", "--force", "--trigger", "api", "--json"]
+    assert captured["args"][1:] == [
+        "-m",
+        "app.discovery",
+        "--force",
+        "--trigger",
+        "api",
+        "--run-id",
+        str(run_id),
+        "--json",
+    ]
 
 
 def test_the_child_process_can_import_the_discovery_package():
@@ -277,3 +302,30 @@ def test_the_child_process_can_import_the_discovery_package():
 
     assert result.returncode == 0, result.stderr
     assert "政策发现 CLI" in result.stdout
+
+
+def test_a_failed_launch_returns_the_quota(app, reviewer, launcher):
+    """启动器抛错时：归还名额、删掉 queued 行，立刻重试仍可受理（#87 复审 P2）。"""
+
+    discovery = StubDiscovery()
+    app.state.discovery = discovery
+    boom = {"count": 0}
+
+    def flaky(run_id) -> None:
+        boom["count"] += 1
+        if boom["count"] == 1:
+            raise OSError("spawn failed")
+
+    app.state.discovery_launcher = flaky
+
+    first = _start(reviewer)
+
+    assert first.status_code == 503
+    assert first.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+    assert len(discovery.released) == 1
+    assert len(discovery.dropped) == 1
+
+    second = _start(reviewer)
+
+    assert second.status_code == 202
+    assert second.json()["status"] == "started"

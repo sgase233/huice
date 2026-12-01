@@ -1457,3 +1457,55 @@ def test_the_lock_probe_sees_the_runners_advisory_lock(db, discovery):
             conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
 
     assert discovery.discovery_lock_held() is False
+
+
+def test_a_queued_manual_run_is_adopted_by_the_runner(db, discovery, database_url_schema):
+    """受理时落的 queued 行要被本轮就地接管（同一个 id），202 才追得到结果。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row["status"] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_a_queued_run_is_closed_as_skipped_when_the_lock_is_taken(
+    db, discovery, database_url_schema
+):
+    """定时器抢先拿到锁：这次手动请求留下一条「已跳过」的记录，而不是永远 queued。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+
+    with db.connection() as conn:
+        conn.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            outcome = make_runner(
+                db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+            ).run(trigger="api", force=True, run_id=run_id)
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert outcome.reason == "locked"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row["status"] == "failed"
+    assert row["terminal_reason"] == "lock_lost"

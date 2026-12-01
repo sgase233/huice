@@ -220,6 +220,14 @@ def check(draft_path: Path = DRAFT, base_path: Path = BASE) -> tuple[dict, list[
                     f"{oid} 是读操作，security 应为 UserSession 或 AdminBearer，实际 {schemes}"
                 )
 
+    # 3.5 请求体：写了 requestBody 就必须有 content（空壳 body 生成不出可用客户端）
+    for oid, key in ops.items():
+        body = key["op"].get("requestBody")
+        if body is None:
+            continue
+        if not isinstance(body.get("content"), dict) or not body["content"]:
+            errors.append(f"{oid} 声明了 requestBody 却没有 content；无请求体就整段删掉")
+
     # 4. 条件写与错误码
     for oid in WRITE_OPERATIONS:
         key = ops.get(oid)

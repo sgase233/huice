@@ -1107,3 +1107,17 @@ def test_candidate_list_without_status_includes_terminal_states(app_db, reviewer
         "/api/v1/admin/policy-candidates", params={"status": "submitted"}
     )
     assert [item["id"] for item in only.json()["items"]] == [submitted["id"]]
+
+
+def test_a_machine_draft_candidate_exposes_its_extraction_mode(
+    app_db, reviewer, database_url_schema
+):
+    """机器初稿要能被前端稳定识别：详情直接给 extractionMode，不用解析标题。"""
+
+    _seed_run(app_db, llm=EmptyLlm())
+    [candidate] = _candidates(database_url_schema)
+
+    response = reviewer["client"].get(f"/api/v1/admin/policy-candidates/{candidate['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["extractionMode"] == "rule_fallback"

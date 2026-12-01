@@ -485,18 +485,16 @@ paths:
         note: 与其它后台写接口一致：restricted 下先过 demo 门禁（同一个 huice_demo_session cookie）；缺失、破损或过期一律 403 DEMO_SESSION_REQUIRED。门禁先于身份判定与请求体解析。
       parameters:
       - $ref: ./openapi.yaml#/components/parameters/CsrfToken
-      requestBody:
-        required: false
-        description: 无请求体。抓什么、多久一次由 discovery_settings 决定，本接口不改配置。
       responses:
         '202':
-          description: 已受理（不等待运行结束）
+          description: 已受理（不等待运行结束）；本接口不收请求体
           headers: *e200_headers
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiscoveryRunAcceptance'
               example:
+                runId: 44444444-4444-4444-8444-444444444444
                 status: started
                 trigger: api
                 nextAllowedAt: '2026-12-01T08:10:00Z'
@@ -851,6 +849,8 @@ paths:
         可复制文本的 PDF 或 UTF-8 文本；DOC/DOCX/ZIP 需离线转换后导入），不要用只覆盖正文的
         草稿冒充完整政策。该提示只是复核提示：**不阻断发布**，也不表示附件已经核对过。
 
+        **本接口不收请求体**：候选身份由路径给出，修订号由 If-Match 给出。
+
         候选条件里的 sourceSpans.sourceVersion 在提交时由 "candidate" 改挂为新建的版本号、
         sourceId 改挂为新来源 id——引文与 textHash 不变，证据不被改写。
       tags:
@@ -866,9 +866,6 @@ paths:
       - $ref: ./openapi.yaml#/components/parameters/IfMatch
       - $ref: ./openapi.yaml#/components/parameters/IdempotencyKey
       - $ref: ./openapi.yaml#/components/parameters/CsrfToken
-      requestBody:
-        required: false
-        description: 无请求体。候选的身份由路径给出，修订号由 If-Match 给出。
       responses:
         '201':
           description: 已创建草稿（重放同一幂等键也返回 201，body 与 ETag 与首次一致）
@@ -1129,6 +1126,7 @@ components:
         status:
           type: string
           enum:
+          - queued
           - running
           - succeeded
           - partial_failed
@@ -1526,6 +1524,15 @@ components:
           anyOf:
           - $ref: ./openapi.yaml#/components/schemas/UUID
           - type: 'null'
+        extractionMode:
+          anyOf:
+          - type: string
+            enum: [rule_fallback]
+          - type: 'null'
+          description: >-
+            候选的初始抽取来源。`rule_fallback` 表示规则没命中、由句式兜底生成的「机器初稿」，
+            条件表达式一律是 manual_review；null 表示普通抽取。编辑条件后仍保留该标记，
+            便于回溯来源。它**不是**「已人工确认」的依据——提交与发布另按条件内容校验。
         existingPolicyId:
           anyOf:
           - $ref: ./openapi.yaml#/components/schemas/UUID
@@ -1588,10 +1595,13 @@ components:
       type: object
       additionalProperties: false
       required:
+      - runId
       - status
       - trigger
       - nextAllowedAt
       properties:
+        runId:
+          $ref: ./openapi.yaml#/components/schemas/UUID
         status:
           type: string
           enum: [started]

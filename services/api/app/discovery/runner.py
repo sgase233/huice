@@ -133,8 +133,19 @@ class DiscoveryRunner:
 
     # ------------------------------------------------------------------ 入口
 
-    def run(self, trigger: str = "cli", *, force: bool = False) -> DiscoveryOutcome:
-        """按配置判断是否该跑；该跑就持锁跑完一轮并写运行记录。"""
+    def run(
+        self,
+        trigger: str = "cli",
+        *,
+        force: bool = False,
+        run_id: UUID | None = None,
+    ) -> DiscoveryOutcome:
+        """按配置判断是否该跑；该跑就持锁跑完一轮并写运行记录。
+
+        ``run_id`` 由「立即抓取」的受理方给出：那一行已经在库里（status=queued），
+        拿到锁就把它改成 running 继续跑，拿不到锁就收成 failed/lock_lost——这样接口
+        返回的 202 总能追到自己的结果（M2 在 #87 复审 P1）。
+        """
 
         settings = self._repository.get_settings()
         if not settings["enabled"]:
@@ -158,12 +169,22 @@ class DiscoveryRunner:
         try:
             with self._db.dedicated_connection() as conn:
                 if not self._take_lock(conn):
+                    if run_id is not None:
+                        # 定时器抢先拿到了锁：把受理时那行收成「已跳过」，别让它永远挂在 queued。
+                        self._repository.mark_run_skipped(
+                            run_id=run_id, reason="lock_lost", finished_at=now
+                        )
                     return DiscoveryOutcome(
                         ran=False, reason="locked", detail="另一个发现运行正在进行，本轮跳过。"
                     )
                 try:
                     return self._run_locked(
-                        conn, settings=settings, trigger=trigger, now=now, late_by=late_by
+                        conn,
+                        settings=settings,
+                        trigger=trigger,
+                        now=now,
+                        late_by=late_by,
+                        run_id=run_id,
                     )
                 finally:
                     self._release_lock(conn)
@@ -194,8 +215,9 @@ class DiscoveryRunner:
         trigger: str,
         now: datetime,
         late_by: int | None,
+        run_id: UUID | None = None,
     ) -> DiscoveryOutcome:
-        run_id = uuid4()
+        run_id = run_id or uuid4()
         source_urls = list(settings["source_urls"] or [])
         interval = timedelta(minutes=int(settings["interval_minutes"]))
 

@@ -326,13 +326,63 @@ class DiscoveryRepository:
         late_by_seconds: int | None,
     ) -> None:
         with conn.cursor() as cur:
+            # 手动触发在受理时已落过一行 queued：这里就地改成 running，保持同一个 id，
+            # 202 才能一直追踪到结果（#87 复审 P1）。其余触发方式没有预置行，照常插入。
             cur.execute(
                 "INSERT INTO discovery_run (id, trigger, started_at, status, late_by_seconds) "
-                "VALUES (%s, %s, %s, 'running', %s)",
+                "VALUES (%s, %s, %s, 'running', %s) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "  status = 'running', started_at = EXCLUDED.started_at, "
+                "  trigger = EXCLUDED.trigger, late_by_seconds = EXCLUDED.late_by_seconds",
                 (run_id, trigger, started_at, late_by_seconds),
             )
             cur.execute(
                 "UPDATE discovery_settings SET next_run_at = %s WHERE id = 1", (next_run_at,)
+            )
+
+    def queue_run(self, *, run_id: UUID, trigger: str, accepted_at: datetime) -> None:
+        """受理「立即抓取」时先落一行 queued，让 202 有据可查。
+
+        ``started_at`` 先记受理时刻：子进程真正开跑时会把它改成自己的开始时间；
+        始终没跑起来（抢不到锁）时，这行会被收成 failed/lock_lost。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO discovery_run (id, trigger, started_at, status) "
+                "VALUES (%s, %s, %s, 'queued')",
+                (run_id, trigger, accepted_at),
+            )
+
+    def mark_run_skipped(self, *, run_id: UUID, reason: str, finished_at: datetime) -> None:
+        """把「受理了但没跑成」的那行收成 failed + 具体原因（目前只用于 lock_lost）。"""
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_run SET status = 'failed', terminal_reason = %s, "
+                "finished_at = %s WHERE id = %s AND status = 'queued'",
+                (reason, finished_at, run_id),
+            )
+
+    def drop_queued_run(self, *, run_id: UUID) -> None:
+        """启动器直接失败（例如无法 fork）时把这行删掉：它代表的那次运行从未存在过。"""
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM discovery_run WHERE id = %s AND status = 'queued'", (run_id,)
+            )
+
+    def release_manual_trigger(self, *, claimed_at: datetime) -> None:
+        """启动失败时归还限频名额：只在当前值仍是我们占的那一次时才回收。
+
+        条件写进 WHERE，避免并发情况下把别人刚占的名额退掉（#87 复审 P2）。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_settings SET manual_trigger_at = NULL "
+                "WHERE id = 1 AND manual_trigger_at = %s",
+                (claimed_at,),
             )
 
     def finish_run(

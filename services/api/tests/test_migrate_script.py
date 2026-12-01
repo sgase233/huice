@@ -33,6 +33,7 @@ MIGRATION_IDS = (
     "012_e3_metrics",
     "013_collection_gap",
     "014_discovery_manual_trigger",
+    "015_discovery_queued_run",
 )
 
 #: 含空格与 ``$``：若脚本用 ``$(...)`` 直接拼命令行，这个值会被拆成多个参数或被展开。

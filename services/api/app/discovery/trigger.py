@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from uuid import UUID
 
 #: ``services/api``（``.../services/api/app/discovery/trigger.py`` 往上三层到 ``api``）。
 _API_DIR = Path(__file__).resolve().parents[2]
@@ -29,14 +30,27 @@ REPO_ROOT = _API_DIR.parents[1]
 assert (_API_DIR / "app" / "discovery" / "trigger.py").is_file(), "子进程的 PYTHONPATH 指错了目录"
 
 
-def spawn_forced_run() -> None:
-    """拉起一次强制运行并立即返回；不在父进程等待结果。"""
+def spawn_forced_run(run_id: "UUID") -> None:
+    """拉起一次强制运行并立即返回；不在父进程等待结果。
+
+    ``run_id`` 是受理时已落库的 queued 行：子进程拿到锁后就地把它改成 running。
+    """
 
     environment = dict(os.environ)
     # 与 huice-discovery.service 的 PYTHONPATH 等价：让子进程能 import app 包。
     environment["PYTHONPATH"] = str(_API_DIR)
     subprocess.Popen(
-        [sys.executable, "-m", "app.discovery", "--force", "--trigger", "api", "--json"],
+        [
+            sys.executable,
+            "-m",
+            "app.discovery",
+            "--force",
+            "--trigger",
+            "api",
+            "--run-id",
+            str(run_id),
+            "--json",
+        ],
         cwd=str(REPO_ROOT),
         env=environment,
         stdin=subprocess.DEVNULL,

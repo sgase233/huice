@@ -25,7 +25,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Query, Request, Response
@@ -243,8 +243,25 @@ def start_discovery_run(request: Request) -> DiscoveryRunAcceptance:
             headers={"Retry-After": str(retry_after)},
         )
 
-    request.app.state.discovery_launcher()
+    # 受理时先落一行 queued：子进程要么把它改成 running 跑完，要么因抢不到锁收成
+    # failed/lock_lost。202 带 runId，前端按它轮询，不会把定时器那轮当成自己的结果。
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=claimed)
+    try:
+        request.app.state.discovery_launcher(run_id)
+    except Exception:  # noqa: BLE001 - 启动器失败原因不外泄（可能含路径）
+        # 进程没起来：归还名额、删掉这行 queued，让用户能立刻重试（#87 复审 P2）。
+        discovery.release_manual_trigger(claimed_at=claimed)
+        discovery.drop_queued_run(run_id=run_id)
+        logger.warning("立即抓取未能启动子进程 run=%s", run_id)
+        raise ApiProblem(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "抓取进程未能启动，请稍后重试。",
+        ) from None
+
     return DiscoveryRunAcceptance(
+        run_id=run_id,
         status="started",
         trigger="api",
         next_allowed_at=claimed + timedelta(seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS),
@@ -583,6 +600,7 @@ def _candidate_summary(row: dict[str, Any]) -> CandidateSummary:
         attachment_count=len(row["attachment_urls"] or []),
         unsupported_attachment_count=len(row["unsupported_attachment_urls"] or []),
         duplicate_of=row["duplicate_of"],
+        extraction_mode=extraction_mode,
         suspected_duplicate_of=row["suspected_duplicate_of"],
         suspected_duplicate_source_url=row.get("suspected_duplicate_source_url"),
         existing_policy_id=row["existing_policy_id"],
@@ -654,6 +672,9 @@ def _candidate_detail(row: dict[str, Any]) -> CandidateDetail:
     extraction = row["extraction"] or {}
     usage = extraction.get("usage")
     notes = [_attachment_finding(row)]
+    extraction_mode = (
+        "rule_fallback" if (extraction or {}).get("mode") == "rule_fallback" else None
+    )
     return CandidateDetail(
         id=row["id"],
         run_id=row["run_id"],
