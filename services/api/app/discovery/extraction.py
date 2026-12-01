@@ -62,9 +62,12 @@ class CandidateExtraction:
 #: 政府规范性文件几乎不命中，链路会停在「抽取失败」；有了它，审核员至少能拿到带原句的
 #: 待办，而不是一页空候选。
 _FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("适用期间", re.compile(r"有效期|施行|自.{2,12}起")),
-    ("适用主体", re.compile(r"适用于|适用范围|支持对象")),
+    ("适用期间", re.compile(r"有效期|施行|自.{2,12}起|期限")),
+    ("适用主体", re.compile(r"适用于|适用范围|支持对象|面向.{0,12}(企业|单位|机构)")),
     ("金额或比例门槛", re.compile(r"不超过|不低于|万元|占比")),
+    # 目的句：政府文件几乎都以「为推动/为深入贯彻…」开头，它说明这条政策管什么，
+    # 值得审核员先看一眼。
+    ("政策目的", re.compile(r"^为[^。]{6,80}")),
 )
 
 #: 一次最多给几条初稿：三条足够让审核员看到「这句值得核」，多了只是噪音。
@@ -93,6 +96,14 @@ def _fallback_criteria(
                 picked.append((label, sentence))
                 seen.add(sentence)
                 break
+
+    if not picked:
+        # 全都没命中（例如通篇是「意见/规划」类文件）：退到「全文要点」——取最长的一句
+        # （至少 40 字，短通知/公告仍然如实失败，不硬凑成一条），
+        # 仍然是逐字原文，只是标题如实写成「全文要点」。至少让审核员有原文可读。
+        candidates = [s for s in sentences if len(s) >= 40]
+        if candidates:
+            picked.append(("全文要点", max(candidates, key=len)))
 
     criteria: list[CriterionInput] = []
     for label, sentence in picked[:MAX_FALLBACK_CRITERIA]:
