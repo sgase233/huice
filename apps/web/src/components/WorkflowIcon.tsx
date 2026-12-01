@@ -1,8 +1,11 @@
+import EyeTracker from './EyeTracker';
+import '../styles/eye-tracker.css';
+
 type Workflow = 'assistant' | 'enterprise' | 'opportunities' | 'policy' | 'report' | 'trace' | 'admin';
 
 export default function WorkflowIcon({ name }: { name: Workflow }) {
+  if (name === 'assistant') return <span className="workflow-icon" aria-hidden="true"><EyeTracker size={19} shape="Ball" eyeScale={1.5} idle /></span>;
   return <svg className="workflow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {name === 'assistant' && <><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7l-4 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" /><path d="M7 9h10M7 12h6" /></>}
     {name === 'enterprise' && <><circle cx="12" cy="8" r="3" /><path d="M5 20v-1a7 7 0 0 1 14 0v1H5Z" /></>}
     {name === 'opportunities' && <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4M8 10.5h5M10.5 8v5" /></>}
     {name === 'policy' && <><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6" /></>}

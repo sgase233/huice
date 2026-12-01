@@ -12,12 +12,11 @@
   height: var(--eyt-size, 100px);
   overflow: visible;}
 
-/* the ball is the Fill's own slab and the eyes its ink: white
-   with dark eyes on a light fill, near-black with light eyes on
-   a dark one */
-.eyt-body { fill: var(--ink); }
+/* The neutral body stays grey in both themes; eyes match the theme. */
+.eyt-body { fill: #999; }
 
-.eyt-eye { fill: var(--surface); }
+.eyt-eye { fill: #000; }
+[data-theme="dark"] .eyt-eye { fill: #fff; }
 
 /* a press on the toy opens a chat bubble off its lower right: the
    pet's bubble, its square corner pointing back at the face */

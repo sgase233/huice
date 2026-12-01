@@ -1,27 +1,29 @@
 import { test, expect } from '@playwright/test';
 
-test('助手头像跟随鼠标并随主题变化，减少动态效果时保持静止', async ({ page }) => {
+test('侧边栏和助手头像适配主题且不跟随鼠标，用户消息只显示气泡', async ({ page }) => {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'reviewer-test', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
   await page.goto('/#assistant');
-  const avatar = page.locator('.assistant-eye').first();
-  const eye = avatar.locator('.eyt-eye').first();
-  const group = avatar.locator('.eyt-ball g[clip-path] > g').first();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
-  await expect(avatar.locator('.eyt-body')).toHaveCSS('fill', 'rgb(23, 23, 23)');
-  await expect(eye).toHaveCSS('fill', 'rgb(255, 255, 255)');
-  const frame = await page.locator('.assistant-page').boundingBox();
-  const before = await group.getAttribute('transform');
-  await page.mouse.move(frame!.x + frame!.width - 5, frame!.y + frame!.height / 2);
-  await expect.poll(() => group.getAttribute('transform')).not.toBe(before);
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await expect(avatar.locator('.eyt-body')).toHaveCSS('fill', 'rgb(238, 238, 238)');
-  await expect(eye).toHaveCSS('fill', 'rgb(32, 32, 32)');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(group).toHaveAttribute('transform', /translate\(38\.60 50\.00\)/);
-  await page.mouse.move(frame!.x + 3, frame!.y + 3);
-  await expect(group).toHaveAttribute('transform', /translate\(38\.60 50\.00\)/);
   const nav = page.getByRole('navigation', { name: '主导航' });
-  await expect(nav.locator('.dock-item').last()).toHaveAttribute('aria-label', '惠说惠做');
+  const icon = nav.getByRole('button', { name: '惠说惠做' }).locator('.eyt');
+  const avatar = page.locator('.assistant-eye').first();
+  for (const element of [icon, avatar]) {
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await expect(element.locator('.eyt-body')).toHaveCSS('fill', 'rgb(153, 153, 153)');
+    await expect(element.locator('.eyt-eye').first()).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await expect(element.locator('.eyt-body')).toHaveCSS('fill', 'rgb(153, 153, 153)');
+    await expect(element.locator('.eyt-eye').first()).toHaveCSS('fill', 'rgb(255, 255, 255)');
+  }
+  const groups = page.locator('.eyt-ball g[clip-path] > g:first-child');
+  await expect(groups.first()).toHaveAttribute('transform', /translate\(38\.60 50\.00\)/);
+  await page.mouse.move(700, 300);
+  await page.waitForTimeout(300);
+  for (const group of await groups.all()) await expect(group).toHaveAttribute('transform', /translate\(38\.60 50\.00\)/);
+  await page.getByRole('button', { name: '研发费用 12 万元', exact: true }).click();
+  await page.getByRole('button', { name: '发送' }).click();
+  const userMessage = page.locator('.assistant-message.is-user');
+  await expect(userMessage).toContainText('研发费用 12 万元');
+  await expect(userMessage.locator('.assistant-avatar, strong')).toHaveCount(0);
   await nav.getByRole('button', { name: '收起侧边栏' }).click();
   await expect(nav.getByRole('button', { name: '惠说惠做' })).toBeVisible();
 });
