@@ -16,12 +16,14 @@ test('输入框自适应高度，附件选择和模拟发送可用', async ({ pa
   await expect.poll(async () => (await input.boundingBox())!.height).toBe(initialHeight);
   const attach = page.getByRole('button', { name: '添加文件' });
   await attach.hover();
-  await expect(page.getByRole('tooltip')).toHaveText('支持 TXT、PDF 文件');
-  await page.locator('input[type=file]').evaluate((input: HTMLInputElement) => { const files = new DataTransfer(); files.items.add(new File(['示例'], '示例.txt')); files.items.add(new File(['pdf'], '报告.pdf')); files.items.add(new File(['image'], '不支持.png')); input.files = files.files; input.dispatchEvent(new Event('change', { bubbles: true })); });
-  await expect(page.getByRole('alert')).toHaveText('仅支持 TXT 和 PDF 文件。');
+  await expect(page.getByRole('tooltip')).toHaveText('支持 TXT、PDF 和图片文件');
+  await page.locator('input[type=file]').evaluate((input: HTMLInputElement) => { const files = new DataTransfer(); files.items.add(new File(['示例'], '示例.txt')); files.items.add(new File(['pdf'], '报告.pdf')); files.items.add(new File(['image'], '图片.png', { type: 'image/png' })); files.items.add(new File(['zip'], '不支持.zip')); input.files = files.files; input.dispatchEvent(new Event('change', { bubbles: true })); });
+  await expect(page.getByRole('alert')).toHaveText('仅支持 TXT、PDF 和图片文件。');
   await page.getByRole('button', { name: '移除报告.pdf' }).click();
+  await expect(page.getByRole('button', { name: '移除图片.png' })).toBeVisible();
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page.locator('.assistant-message.is-user')).toContainText('附件（未发送）：示例.txt');
+  await expect(page.locator('.assistant-message.is-user')).toContainText('图片.png');
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('附件仅作界面演示，尚未发送或读取文件。')).toBeVisible();
   await expect(page.getByRole('button', { name: '移除示例.txt' })).toHaveCount(0);
