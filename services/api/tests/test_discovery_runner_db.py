@@ -1430,3 +1430,30 @@ def test_010_upgrades_a_database_that_ran_an_older_version(database_url_schema):
         "AND indexname = 'policy_candidate_active_hash'",
     )[0]
     assert "(content_hash, source_url)" in definition
+
+
+def test_manual_trigger_claim_is_atomic(discovery):
+    """受理名额由一条条件 UPDATE 抢占：窗口内第二次必然拿不到（#87 复审 P2）。"""
+
+    configure(discovery)
+
+    first = discovery.claim_manual_trigger(window_seconds=600)
+
+    assert first is not None
+    assert discovery.claim_manual_trigger(window_seconds=600) is None
+    assert discovery.manual_trigger_at() == first
+
+
+def test_the_lock_probe_sees_the_runners_advisory_lock(db, discovery):
+    """``discovery_lock_held`` 认的键必须与 runner 抢的是同一把。"""
+
+    assert discovery.discovery_lock_held() is False
+
+    with db.connection() as conn:
+        conn.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            assert discovery.discovery_lock_held() is True
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert discovery.discovery_lock_held() is False

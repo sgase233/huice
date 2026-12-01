@@ -21,9 +21,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: 仓库根（``services/api/app/discovery/trigger.py`` 往上三层）。
-REPO_ROOT = Path(__file__).resolve().parents[3]
-_API_DIR = REPO_ROOT / "services" / "api"
+#: ``services/api``（``.../services/api/app/discovery/trigger.py`` 往上三层到 ``api``）。
+_API_DIR = Path(__file__).resolve().parents[2]
+#: 仓库根：``services/api`` 再往上一层。
+REPO_ROOT = _API_DIR.parents[1]
+
+assert (_API_DIR / "app" / "discovery" / "trigger.py").is_file(), "子进程的 PYTHONPATH 指错了目录"
 
 
 def spawn_forced_run() -> None:

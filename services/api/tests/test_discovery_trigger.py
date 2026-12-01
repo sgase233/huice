@@ -1,29 +1,51 @@
-"""DISC-09「立即抓取」：受理、三条前置与限频。
+"""DISC-09「立即抓取」：受理、陈旧记录、限频与启动器。
 
-这里用替身仓储，不需要数据库：路由只读三样东西——``get_settings()`` 的 enabled、
-``latest_run()`` 的最近记录，以及 ``app.state.discovery_launcher``。真正的抓取跑在子进程
-里，测试里换成记录器，绝不启动外部进程。
+路由只依赖三样东西：``get_settings()`` 的 enabled、``latest_run()`` 的最近记录、
+``discovery_lock_held()`` / ``claim_manual_trigger()``，以及 ``app.state.discovery_launcher``。
+真正的抓取跑在子进程里，测试里换成记录器，不启动外部进程。
+
+启动器本身另有两条用例：一条断言子进程的工作目录与 PYTHONPATH 算对了（#87 复审 P1：
+原来是 ``parents[3]``，指到 ``services`` 去了），一条真的用这组参数跑 ``--help``，
+证明子进程能 import ``app.discovery``。
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.discovery import trigger
+
 PASSWORD = "correct-horse-battery-9"
 ORIGIN = "http://127.0.0.1:5173"
 WINDOW = 600
+GRACE = 120
 
 
 class StubDiscovery:
-    """只实现路由用到的那两个方法；``runs`` 按 start 时间倒序。"""
+    """只实现路由用到的方法；``runs`` 按起始时间倒序。"""
 
-    def __init__(self, *, enabled: bool = True, runs: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        runs: list[dict] | None = None,
+        locked: bool = False,
+        can_claim: bool = True,
+        last_manual: datetime | None = None,
+    ) -> None:
         self.enabled = enabled
         self.runs = runs or []
+        self.locked = locked
+        self.can_claim = can_claim
+        self.last_manual = last_manual
+        self.claimed: datetime | None = None
 
     def get_settings(self) -> dict:
         return {"enabled": self.enabled}
@@ -34,10 +56,22 @@ class StubDiscovery:
                 return row
         return None
 
+    def discovery_lock_held(self) -> bool:
+        return self.locked
+
+    def claim_manual_trigger(self, *, window_seconds: int) -> datetime | None:
+        if not self.can_claim:
+            return None
+        self.claimed = datetime.now(timezone.utc)
+        return self.claimed
+
+    def manual_trigger_at(self) -> datetime | None:
+        return self.last_manual
+
 
 def _run_row(*, trigger: str, seconds_ago: float, status: str = "succeeded") -> dict:
     return {
-        "id": uuid4(),
+        "id": "00000000-0000-4000-8000-000000000001",
         "trigger": trigger,
         "status": status,
         "started_at": datetime.now(timezone.utc) - timedelta(seconds=seconds_ago),
@@ -74,6 +108,9 @@ def _start(client: TestClient):
     return client.post("/api/v1/admin/discovery/runs")
 
 
+# ------------------------------------------------------------------ 受理
+
+
 def test_a_manual_run_is_accepted_and_launched_once(app, reviewer, launcher):
     app.state.discovery = StubDiscovery()
 
@@ -98,9 +135,14 @@ def test_a_disabled_discovery_is_rejected_without_launching(app, reviewer, launc
     assert launcher == []
 
 
-def test_a_running_discovery_blocks_a_second_trigger(app, reviewer, launcher):
+# ------------------------------------------------------- 运行中 / 陈旧记录
+
+
+def test_a_live_run_blocks_a_second_trigger(app, reviewer, launcher):
+    """运行锁被持有 = 真的在跑。"""
+
     app.state.discovery = StubDiscovery(
-        runs=[_run_row(trigger="timer", seconds_ago=30, status="running")]
+        runs=[_run_row(trigger="timer", seconds_ago=30, status="running")], locked=True
     )
 
     response = _start(reviewer)
@@ -110,9 +152,47 @@ def test_a_running_discovery_blocks_a_second_trigger(app, reviewer, launcher):
     assert launcher == []
 
 
-def test_a_recent_manual_trigger_is_rate_limited(app, reviewer, launcher):
+def test_a_fresh_running_record_blocks_even_without_the_lock(app, reviewer, launcher):
+    """刚写下的 running 行先按在跑处理，避免和正在启动的那一轮抢锁。"""
+
     app.state.discovery = StubDiscovery(
-        runs=[_run_row(trigger="api", seconds_ago=60)]
+        runs=[_run_row(trigger="cli", seconds_ago=5, status="running")], locked=False
+    )
+
+    assert _start(reviewer).status_code == 409
+    assert launcher == []
+
+
+def test_a_stale_running_record_does_not_block_recovery(app, reviewer, launcher):
+    """进程被杀留下的 running 行：超过宽限期且锁没人持，允许手动重跑。"""
+
+    app.state.discovery = StubDiscovery(
+        runs=[_run_row(trigger="cli", seconds_ago=GRACE + 60, status="running")],
+        locked=False,
+    )
+
+    assert _start(reviewer).status_code == 202
+    assert launcher == [1]
+
+
+def test_an_old_running_record_still_blocks_while_the_lock_is_held(app, reviewer, launcher):
+    app.state.discovery = StubDiscovery(
+        runs=[_run_row(trigger="cli", seconds_ago=GRACE + 60, status="running")],
+        locked=True,
+    )
+
+    assert _start(reviewer).status_code == 409
+    assert launcher == []
+
+
+# ------------------------------------------------------------------ 限频
+
+
+def test_a_second_trigger_inside_the_window_is_rate_limited(app, reviewer, launcher):
+    """受理名额已被占：返回剩余秒数，前端据此禁用按钮。"""
+
+    app.state.discovery = StubDiscovery(
+        can_claim=False, last_manual=datetime.now(timezone.utc) - timedelta(seconds=60)
     )
 
     response = _start(reviewer)
@@ -125,20 +205,16 @@ def test_a_recent_manual_trigger_is_rate_limited(app, reviewer, launcher):
     assert launcher == []
 
 
-def test_a_manual_trigger_older_than_the_window_is_allowed_again(app, reviewer, launcher):
-    app.state.discovery = StubDiscovery(
-        runs=[_run_row(trigger="api", seconds_ago=WINDOW + 60)]
-    )
+def test_the_window_only_counts_manual_triggers(app, reviewer, launcher):
+    """定时器跑过一轮不影响手动入口——限频只认 claim_manual_trigger 的结果。"""
 
-    assert _start(reviewer).status_code == 202
-    assert launcher == [1]
-
-
-def test_a_timer_run_does_not_count_towards_the_manual_window(app, reviewer, launcher):
     app.state.discovery = StubDiscovery(runs=[_run_row(trigger="timer", seconds_ago=10)])
 
     assert _start(reviewer).status_code == 202
     assert launcher == [1]
+
+
+# ------------------------------------------------------------------ 鉴权
 
 
 def test_the_csrf_header_is_required(app, reviewer, launcher):
@@ -160,3 +236,44 @@ def test_an_enterprise_session_cannot_trigger_discovery(app, client, launcher):
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ROLE_FORBIDDEN"
     assert launcher == []
+
+
+# ------------------------------------------------------------ 启动器本身
+
+
+def test_the_launcher_points_at_the_repository_root_and_the_api_package(monkeypatch):
+    """``parents[3]`` 那次错误会让 PYTHONPATH 指到 ``services/services/api``。"""
+
+    captured: dict = {}
+
+    def fake_popen(args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(trigger.subprocess, "Popen", fake_popen)
+
+    trigger.spawn_forced_run()
+
+    assert Path(captured["kwargs"]["cwd"]) == trigger.REPO_ROOT
+    assert Path(captured["kwargs"]["cwd"]).name != "services"
+    assert Path(captured["kwargs"]["env"]["PYTHONPATH"]) == trigger._API_DIR
+    assert (Path(captured["kwargs"]["env"]["PYTHONPATH"]) / "app" / "discovery").is_dir()
+    assert captured["args"][1:] == ["-m", "app.discovery", "--force", "--trigger", "api", "--json"]
+
+
+def test_the_child_process_can_import_the_discovery_package():
+    """真的用启动器那组参数跑一次 ``--help``：能起来就说明路径与 PYTHONPATH 都对。"""
+
+    env = {**os.environ, "PYTHONPATH": str(trigger._API_DIR)}
+    result = subprocess.run(
+        [sys.executable, "-m", "app.discovery", "--help"],
+        cwd=str(trigger.REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "政策发现 CLI" in result.stdout

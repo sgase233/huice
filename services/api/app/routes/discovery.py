@@ -191,6 +191,10 @@ def list_discovery_runs(
 #: 两次「立即抓取」之间的最小间隔：连续点击会把政府站点与本机资源一起压垮。
 MANUAL_TRIGGER_MIN_INTERVAL_SECONDS = 600
 
+#: 一条 running 记录超过这个时长、且库层运行锁没被持有，就当作「进程被杀留下的陈旧行」，
+#: 不再挡手动入口；runner 下一轮持锁时会把它收成 failed/lock_lost。
+STALE_RUN_GRACE_SECONDS = 120
+
 
 @router.post(
     "/discovery/runs",
@@ -212,29 +216,38 @@ def start_discovery_run(request: Request) -> DiscoveryRunAcceptance:
     if not settings_row["enabled"]:
         raise ApiProblem(409, "DISCOVERY_DISABLED", "政策发现当前未启用，请先启用再抓取。")
 
+    now = datetime.now(timezone.utc)
     latest = discovery.latest_run()
     if latest is not None and latest["status"] == "running":
-        raise ApiProblem(409, "RUN_IN_PROGRESS", "已有一轮抓取正在运行，请等待它结束。")
+        # running 记录有两种来源：真的在跑（库层运行锁被持有），或者进程被杀留下的陈旧行。
+        # 后者不该把手动入口堵死——但如果它刚写下不久，先按「在跑」处理，避免和正在
+        # 启动的那一轮抢锁（M2 在 #87 复审 P1）。
+        age = (now - latest["started_at"]).total_seconds()
+        stale = age > STALE_RUN_GRACE_SECONDS and not discovery.discovery_lock_held()
+        if not stale:
+            raise ApiProblem(409, "RUN_IN_PROGRESS", "已有一轮抓取正在运行，请等待它结束。")
 
-    now = datetime.now(timezone.utc)
-    last_manual = discovery.latest_run(trigger="api")
-    if last_manual is not None:
-        elapsed = (now - last_manual["started_at"]).total_seconds()
-        if elapsed < MANUAL_TRIGGER_MIN_INTERVAL_SECONDS:
-            retry_after = int(MANUAL_TRIGGER_MIN_INTERVAL_SECONDS - elapsed) + 1
-            raise ApiProblem(
-                429,
-                "RATE_LIMITED",
-                "手动抓取过于频繁，请稍后再试。",
-                {"retryAfterSeconds": retry_after},
-                headers={"Retry-After": str(retry_after)},
-            )
+    # 受理名额用一条带条件的 UPDATE 抢占：并发双击只有一个能拿到 202（P2）。
+    claimed = discovery.claim_manual_trigger(
+        window_seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS
+    )
+    if claimed is None:
+        last = discovery.manual_trigger_at() or now
+        elapsed = (now - last).total_seconds()
+        retry_after = max(1, int(MANUAL_TRIGGER_MIN_INTERVAL_SECONDS - elapsed) + 1)
+        raise ApiProblem(
+            429,
+            "RATE_LIMITED",
+            "手动抓取过于频繁，请稍后再试。",
+            {"retryAfterSeconds": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
 
     request.app.state.discovery_launcher()
     return DiscoveryRunAcceptance(
         status="started",
         trigger="api",
-        next_allowed_at=now + timedelta(seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS),
+        next_allowed_at=claimed + timedelta(seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS),
     )
 
 

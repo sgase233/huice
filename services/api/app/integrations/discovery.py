@@ -120,6 +120,61 @@ class DiscoveryRepository:
 
     # ------------------------------------------------------------- 运行记录
 
+    def discovery_lock_held(self) -> bool:
+        """库层运行锁是否被某个进程持有（与 runner 的 ``pg_try_advisory_lock`` 同一个键）。
+
+        用来区分「真的有一轮在跑」与「进程被杀、留下了一条 running 记录」：后者不该把手动
+        入口堵死——runner 下一轮持锁时会把它收成失败，但在那之前用户什么也做不了。
+        ``hashtext`` 返回 int4，转 bigint 时负数按无符号补码看，故这里把键还原成
+        ``pg_locks`` 的 classid/objid 两段再比。
+        """
+
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                WITH k AS (
+                    SELECT (CASE WHEN hashtext('huice.discovery') < 0
+                                 THEN hashtext('huice.discovery')::bigint + 18446744073709551616
+                                 ELSE hashtext('huice.discovery')::bigint END) AS v
+                )
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks, k
+                    WHERE pg_locks.locktype = 'advisory'
+                      AND pg_locks.granted
+                      AND pg_locks.classid::bigint = (k.v >> 32)
+                      AND pg_locks.objid::bigint = (k.v & 4294967295)
+                ) AS held
+                """
+            ).fetchone()
+        return bool(row["held"] if isinstance(row, dict) else row[0])
+
+    def claim_manual_trigger(self, *, window_seconds: int) -> datetime | None:
+        """原子地抢占一次手动触发的受理名额；窗口内已被抢占则返回 ``None``。
+
+        受理是「先答应、后运行」：子进程要过一会儿才写运行行，仅查运行记录挡不住并发
+        双击（M2 在 #87 复审 P2）。这里用一条带条件的 UPDATE 把受理时刻写进配置行，
+        数据库行锁天然把并发请求串起来——抢到的返回时间戳，没抢到的返回空。
+        """
+
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "UPDATE discovery_settings SET manual_trigger_at = now() "
+                "WHERE id = 1 AND (manual_trigger_at IS NULL "
+                "                  OR manual_trigger_at < now() - make_interval(secs => %s)) "
+                "RETURNING manual_trigger_at",
+                (window_seconds,),
+            )
+            row = cur.fetchone()
+        return row["manual_trigger_at"] if row else None
+
+    def manual_trigger_at(self) -> datetime | None:
+        """最近一次手动触发的受理时刻（上限频剩余秒数用）。"""
+
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT manual_trigger_at FROM discovery_settings WHERE id = 1")
+            row = cur.fetchone()
+        return row["manual_trigger_at"] if row else None
+
     def latest_run(self, *, trigger: str | None = None) -> dict[str, Any] | None:
         """最近一条运行记录（可按触发方式过滤）。
 
