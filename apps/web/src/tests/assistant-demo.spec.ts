@@ -46,6 +46,9 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await card.click();
   const dialog = page.getByRole('dialog', { name: '画像草稿' });
   await expect(dialog).toBeVisible();
+  const indexBox = await dialog.getByRole('navigation', { name: '草稿项目索引' }).boundingBox();
+  const dialogBox = await dialog.boundingBox();
+  expect(indexBox!.x).toBeLessThan(dialogBox!.x + dialogBox!.width / 2);
   await expect(dialog.getByLabel('研发费用建议值（元）')).toHaveValue('120000');
   await dialog.getByLabel('研发费用建议值（元）').fill('130000');
   await expect(dialog.getByText('丢弃草稿')).toHaveCount(0);
