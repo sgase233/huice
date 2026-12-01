@@ -28,10 +28,12 @@ from app import auth as auth_tools
 from app.main import create_app
 from db_support import query_all, query_one
 from discovery_support import (
+    ARTICLE_URL,
     BODY,
     EmptyLlm,
     FakeFetcher,
     FakeLlm,
+    LIST_PAGE,
     LIST_URL,
     article_pages,
     configure,
@@ -978,7 +980,15 @@ def test_submit_refuses_candidates_with_unconfirmed_metadata(
 def test_submit_refuses_a_candidate_whose_extraction_failed(
     app_db, reviewer, database_url_schema
 ):
-    _seed_run(app_db, llm=EmptyLlm())
+    # 正文里没有任何可定位句式，才真的落 extraction_failed；有句式时会给机器初稿。
+    configure(app_db.state.discovery)
+    bare = page(ARTICLE_URL, "某某委员会公告\n特此通知。\n")
+    make_runner(
+        app_db.state.db,
+        app_db.state.discovery,
+        FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: bare}),
+        llm=EmptyLlm(),
+    ).run(trigger="timer")
     [candidate] = _candidates(database_url_schema)
 
     response = _submit(reviewer, candidate["id"], candidate["revision"])

@@ -468,14 +468,39 @@ def test_a_page_with_attachments_records_the_urls_without_storing_a_note(
     ], "提示是派生的，不该再存一份会被编辑覆盖的副本"
 
 
-def test_extraction_without_criteria_stages_an_explicit_failure(
+def test_extraction_without_rule_hits_stages_a_machine_draft(
     db, discovery, database_url_schema
 ):
+    """规则没命中时给「机器初稿」：候选进 pending_review，条件一律标 manual_review。"""
+
     configure(discovery)
 
     outcome = make_runner(db, discovery, FakeFetcher(
         {LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE}
     ), llm=EmptyLlm()).run(trigger="timer")
+
+    assert outcome.reason == "completed"
+    status, extraction, criteria = query_one(
+        database_url_schema,
+        "SELECT status, extraction, criteria FROM policy_candidate",
+    )
+    assert status == "pending_review"
+    assert extraction["mode"] == "rule_fallback"
+    assert criteria
+    for item in criteria:
+        assert item["expression"]["op"] == "manual_review"
+
+
+def test_extraction_without_any_locatable_sentence_fails_explicitly(
+    db, discovery, database_url_schema
+):
+    """正文里没有可定位句式时仍然如实失败——初稿兜底不是「一定能出草稿」。"""
+
+    configure(discovery)
+    bare = page(ARTICLE_URL, "某某委员会公告\n特此通知。\n")
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: bare}), llm=EmptyLlm()
+    ).run(trigger="timer")
 
     assert outcome.reason == "completed"
     status, extraction = query_one(
