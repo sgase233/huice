@@ -6,6 +6,36 @@ type Message = { role: 'user' | 'assistant'; text: string; attachments?: string[
 type Item = { key: string; label: string; value: string; source: string; selected: boolean };
 const examples = ['研发费用 12 万元', '2026 年研发费用 12 万元，营业收入 300 万元'];
 const initial: Record<string, string> = { rd: '100000', revenue: '2500000' };
+
+function AssistantReply({ message, onOpen }: { message: Message; onOpen: (button: HTMLButtonElement) => void }) {
+  const [phase, setPhase] = useState<'thinking' | 'typing' | 'done'>('thinking');
+  const [visible, setVisible] = useState(0);
+  const characters = Array.from(message.text);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let interval = 0;
+    const timeout = window.setTimeout(() => {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setVisible(characters.length); setPhase('done'); return; }
+      let count = 0;
+      setPhase('typing');
+      interval = window.setInterval(() => {
+        count += 1;
+        setVisible(count);
+        if (count >= characters.length) { window.clearInterval(interval); setPhase('done'); }
+      }, 18);
+    }, 2500);
+    return () => { window.clearTimeout(timeout); window.clearInterval(interval); };
+  }, [message.text]);
+  useLayoutEffect(() => {
+    const list = contentRef.current?.closest<HTMLElement>('.assistant-messages');
+    if (list && list.scrollHeight - list.scrollTop - list.clientHeight < 100) list.scrollTop = list.scrollHeight;
+  }, [visible, phase]);
+  return <div className="assistant-message" aria-busy={phase !== 'done'}><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div ref={contentRef}><strong>惠说惠做</strong>
+    {phase === 'thinking' ? <div className="assistant-thinking" aria-label="助手正在思考"><span /><span /><span /></div> : <p>{characters.slice(0, visible).join('')}</p>}
+    {phase === 'done' && message.draft && <button type="button" className="assistant-draft-card" onClick={event => onOpen(event.currentTarget)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}
+  </div></div>;
+}
+
 export default function AssistantDemoPage() {
   const messagesEnd = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -101,7 +131,7 @@ export default function AssistantDemoPage() {
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
     <div className="assistant-layout"><section className="assistant-conversation" aria-label="助手对话">
       <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
-      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}{message.text && <p>{message.text}</p>}{message.attachments && <p className="assistant-message-files">附件（未发送）：{message.attachments.join('、')}</p>}{message.draft && <button type="button" className="assistant-draft-card" onClick={event => openDraft(index, event.currentTarget)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
+      <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => message.role === 'assistant' ? <AssistantReply key={index} message={message} onOpen={button => openDraft(index, button)} /> : <div className="assistant-message is-user" key={index}><div>{message.text && <p>{message.text}</p>}{message.attachments && <p className="assistant-message-files">附件（未发送）：{message.attachments.join('、')}</p>}</div></div>)}<div ref={messagesEnd} /></div>
       {status && <div key={status.id} className="assistant-toast" role="status">{status.text}</div>}
       <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} onClick={() => chooseExample(example)}>{example}</button>)}</div>
       <form onSubmit={send} className="assistant-compose" onClick={event => { if (event.target instanceof HTMLElement && !event.target.closest('button') && event.target.tagName !== 'INPUT') inputRef.current?.focus(); }}>

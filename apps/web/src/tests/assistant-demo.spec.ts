@@ -1,5 +1,24 @@
 import { test, expect } from '@playwright/test';
 
+test('助手先思考再逐字回复，连续消息各自完成', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.goto('/#assistant');
+  const input = page.getByLabel('输入企业情况');
+  await input.fill('研发费用 12 万元');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const thinking = page.getByLabel('助手正在思考');
+  await expect(thinking).toBeVisible();
+  await expect(thinking.locator('span')).toHaveCount(3);
+  await input.fill('2026年');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(thinking).toHaveCount(2);
+  const reply = page.locator('.assistant-message[aria-busy]').first();
+  await expect.poll(() => reply.evaluate(element => (element.querySelector('p')?.textContent?.length ?? 0) > 0 && element.getAttribute('aria-busy') === 'true'), { timeout: 4500, intervals: [30] }).toBe(true);
+  await expect(page.getByText('这笔研发费用属于哪个年度？请回复“2026年”。')).toBeVisible();
+  await expect(page.getByText('已补充年度。需要整理画像时，请发送“@惠说惠做”。')).toBeVisible();
+  await expect(thinking).toHaveCount(0);
+});
+
 test('输入框自适应高度，附件选择和模拟发送可用', async ({ page }) => {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'demo', username: 'demo', role: 'enterprise', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
   await page.setViewportSize({ width: 375, height: 700 });
@@ -59,6 +78,7 @@ test('输入区聚焦无边框提示，圆形箭头发送按钮保留动效', as
 });
 
 test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继续对话', async ({ page }) => {
+  test.setTimeout(90000);
   await page.addInitScript(() => {
     const original = Element.prototype.animate;
     Element.prototype.animate = function (frames, options) {

@@ -42,6 +42,15 @@
 .assistant-message.is-user { flex-direction:row-reverse; text-align:right; }
 .assistant-message.is-user > div { max-width:85%; }
 .assistant-message.is-user p { text-align:left; padding:.7rem 1rem; background:var(--surface); border:1px solid var(--line); border-radius:.9rem .25rem .9rem .9rem; }
+.assistant-message.is-user > div { transform-origin:top right; animation:assistant-pop .55s cubic-bezier(.16, 1, .3, 1) both; }
+.app-shell .main-content .assistant-draft-card { transform-origin:top left; animation:assistant-pop .55s cubic-bezier(.16, 1, .3, 1) both; }
+.assistant-thinking { display:flex; align-items:center; gap:5px; height:1.75rem; margin-top:.35rem; }
+.assistant-thinking span { width:6px; height:6px; border-radius:50%; background:#999; animation:assistant-thinking 1s ease-in-out infinite; }
+.assistant-thinking span:nth-child(2) { animation-delay:.15s; }
+.assistant-thinking span:nth-child(3) { animation-delay:.3s; }
+@keyframes assistant-pop { from { opacity:0; transform:translateY(9px) scale(.94); } to { opacity:1; transform:translateY(0) scale(1); } }
+@keyframes assistant-thinking { 0%, 60%, 100% { transform:translateY(0); opacity:.55; } 30% { transform:translateY(-5px); opacity:1; } }
+@media (prefers-reduced-motion:reduce) { .assistant-message.is-user > div, .app-shell .main-content .assistant-draft-card, .assistant-thinking span { animation:none; } }
 .assistant-examples { margin-top:auto; display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; padding:1rem 0; }
 .assistant-examples span { width:100%; font-size:.82rem; color:var(--muted); }
 .app-shell .main-content .assistant-examples .text-button { min-height:38px; padding:.4rem .7rem; border:1px solid var(--line); border-radius:.5rem; background:var(--surface); color:var(--ink); font-size:.82rem; text-align:left; text-decoration:none; }
