@@ -16,8 +16,9 @@ export default function AssistantDemoPage() {
   const [input, setInput] = useState('');
   const [pending, setPending] = useState('');
   const [saved, setSaved] = useState(initial);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<{ text: string; id: number } | null>(null);
   useEffect(() => { messagesEnd.current?.scrollIntoView({ block: 'nearest' }); }, [messages]);
+  useEffect(() => { if (!status) return; const timer = window.setTimeout(() => setStatus(null), 3000); return () => window.clearTimeout(timer); }, [status]);
   function chooseExample(example: string) { setInput(example); inputRef.current?.focus(); }
   function send(event: FormEvent) {
     event.preventDefault(); const text = input.trim(); if (!text) return;
@@ -37,20 +38,20 @@ export default function AssistantDemoPage() {
     } else if (pending && /^(2026|2026年|2026 年|2026全年|2026年全年)$/.test(text)) {
       setSource(`${pending}；${text}`); setPending(''); answer = '已补充年度。需要整理画像时，请发送“@惠说惠做”。';
     } else answer = '当前是固定示例演示，暂不识别自由输入。请使用下方示例，或在追问时回复“2026年”。';
-    setMessages(current => [...current, { role: 'user', text }, { role: 'assistant', text: answer, ...(newDraft ? { draft: newDraft } : {}) }]); setInput(''); setStatus('');
+    setMessages(current => [...current, { role: 'user', text }, { role: 'assistant', text: answer, ...(newDraft ? { draft: newDraft } : {}) }]); setInput('');
   }
   const draft = activeDraft === null ? undefined : messages[activeDraft]?.draft;
   const selected = draft?.filter(item => item.selected) ?? [];
   const invalid = selected.some(item => !/^\d+(\.\d{1,2})?$/.test(item.value));
   function update(index: number, changes: Partial<Item>) { setMessages(current => current.map((message, i) => i === activeDraft ? { ...message, draft: message.draft?.map((item, j) => j === index ? { ...item, ...changes } : item) } : message)); }
-  function save() { if (!selected.length || invalid) return; setSaved(current => ({ ...current, ...Object.fromEntries(selected.map(item => [item.key, item.value])) })); setStatus(`已模拟保存 ${selected.length} 项；仅更新所选字段及对应期间，真实企业画像未改变。`); dialogRef.current?.close(); }
+  function save() { if (!selected.length || invalid) return; setSaved(current => ({ ...current, ...Object.fromEntries(selected.map(item => [item.key, item.value])) })); setStatus({ text: `已模拟保存 ${selected.length} 项`, id: Date.now() }); dialogRef.current?.close(); }
   function openDraft(index: number) { setActiveDraft(index); dialogRef.current?.showModal(); }
   return <section className="assistant-page page-block">
     <div className="assistant-notice" role="note"><strong>模拟体验</strong><span>仅支持下方固定示例，不连接助手服务，不会写入真实企业画像；刷新或离开页面后清空。</span></div>
     <div className="assistant-layout"><section className="assistant-conversation" aria-label="助手对话">
       <div className="assistant-heading"><div><h2>对话</h2><p>从一段企业情况开始</p></div><span>示例数据</span></div>
       <div className="assistant-messages" aria-live="polite"><div className="assistant-message"><span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span><div><strong>惠说惠做</strong><p>你好，我可以帮你整理企业画像。试试下方示例，看看补充和确认的过程。</p></div></div>{messages.map((message, index) => <div className={`assistant-message ${message.role === 'user' ? 'is-user' : ''}`} key={index}>{message.role === 'assistant' && <span className="assistant-avatar assistant-eye" aria-hidden="true"><EyeTracker size={32} shape="Ball" eyeScale={1.5} idle /></span>}<div>{message.role === 'assistant' && <strong>惠说惠做</strong>}<p>{message.text}</p>{message.draft && <button type="button" className="assistant-draft-card" onClick={() => openDraft(index)}><strong>画像草稿</strong><span>2026 年 · {message.draft.map(item => item.label).join('、')}</span><span>点击查看与修改 →</span></button>}</div></div>)}<div ref={messagesEnd} /></div>
-      {status && <p className="notice" role="status">{status}</p>}
+      {status && <div key={status.id} className="assistant-toast" role="status">{status.text}</div>}
       <div className="assistant-examples"><span>试试示例</span>{[...examples, '@惠说惠做'].map(example => <button type="button" className="text-button" key={example} onClick={() => chooseExample(example)}>{example}</button>)}</div>
       <form onSubmit={send} className="assistant-compose" onClick={event => { if (event.target instanceof HTMLElement && !event.target.closest('button')) inputRef.current?.focus(); }}><textarea aria-label="输入企业情况" ref={inputRef} id="assistant-input" rows={3} value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="选择示例，或输入 @惠说惠做" /><div className="assistant-compose-tools"><button className="button assistant-send" type="submit" aria-label="发送" disabled={!input.trim()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button></div></form>
     </section></div>

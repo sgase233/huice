@@ -6,10 +6,15 @@
 .assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:1.5rem; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
 .assistant-draft::backdrop { background:rgb(0 0 0 / .55); }
 [data-theme="dark"] .assistant-draft { --surface:#202020; --ink:#eee; --muted:#b7b7b7; --line:#414141; }
-.app-shell .main-content .assistant-draft-card { display:grid; gap:.35rem; width:min(100%, 320px); margin-top:.75rem; padding:1rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); color:var(--ink); text-align:left; }
-[data-theme="dark"] .app-shell .main-content .assistant-draft-card { background:#202020; border-color:#414141; color:#eee; }
+.app-shell .main-content button.assistant-draft-card:not(.button):not(.text-button) { display:grid; gap:.35rem; width:min(100%, 320px); margin-top:.75rem; padding:1rem; border:1px solid #d9e2dc; border-left:4px solid #328452; border-radius:.75rem; background:#f5f8f6; color:#171717; text-align:left; }
+[data-theme="dark"] .app-shell .main-content button.assistant-draft-card:not(.button):not(.text-button) { background:#222a25; border-color:#3c5043; border-left-color:#65b883; color:#eee; }
+[data-theme="dark"] .app-shell .main-content button.assistant-draft-card:not(.button):not(.text-button):hover:not(:disabled) { background:#2c3830; border-color:#526f5b; border-left-color:#65b883; color:#fff; }
 [data-theme="dark"] .assistant-draft-card span { color:#b7b7b7; }
 .assistant-draft-card span { color:var(--muted); font-size:.85rem; }
+.assistant-toast { position:fixed; z-index:100; top:1rem; left:50%; width:max-content; max-width:calc(100vw - 2rem); padding:.7rem 1.1rem; border:1px solid #b9d8c3; border-radius:.65rem; background:#eff8f1; color:#174e2b; box-shadow:0 6px 22px rgb(0 0 0 / .16); animation:assistant-toast 3s ease both; }
+[data-theme="dark"] .assistant-toast { background:#203629; border-color:#477657; color:#e0f5e5; }
+@keyframes assistant-toast { 0% { transform:translate(-50%, -150%); opacity:0; } 10%, 85% { transform:translate(-50%, 0); opacity:1; } 100% { transform:translate(-50%, -150%); opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .assistant-toast { animation:none; transform:translateX(-50%); } }
 .assistant-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; }
 .assistant-heading h2 { font-size:1rem; margin:0 0 .2rem; }
 .assistant-heading p,.assistant-heading > span { margin:0; color:var(--muted); font-size:.82rem; }

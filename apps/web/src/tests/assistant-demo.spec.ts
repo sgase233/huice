@@ -59,7 +59,8 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await dialog.getByRole('checkbox', { name: '营业收入' }).uncheck();
   await dialog.getByRole('button', { name: '模拟保存 1 项' }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('status')).toContainText('真实企业画像未改变');
+  await expect(page.getByRole('status')).toHaveText('已模拟保存 1 项');
+  await expect(page.getByRole('status')).toHaveCount(0, { timeout: 4000 });
   await page.getByRole('button', { name: /画像草稿/ }).first().click();
   await expect(dialog.getByLabel('研发费用建议值（元）')).toHaveValue('130000');
   await expect(dialog.getByText('模拟原值：120000 元')).toBeVisible();
@@ -76,6 +77,12 @@ test('草稿弹窗适配窄屏与深浅主题', async ({ page }) => {
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await page.getByLabel('输入企业情况').fill('@惠说惠做');
   await page.getByRole('button', { name: '发送', exact: true }).click();
+  const card = page.getByRole('button', { name: /画像草稿/ });
+  for (const [theme, background, stripe] of [['light', 'rgb(245, 248, 246)', 'rgb(50, 132, 82)'], ['dark', 'rgb(34, 42, 37)', 'rgb(101, 184, 131)']]) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await expect(card).toHaveCSS('background-color', background);
+    await expect(card).toHaveCSS('border-left-color', stripe);
+  }
   await page.getByRole('button', { name: /画像草稿/ }).click();
   for (const width of [375, 1440]) {
     await page.setViewportSize({ width, height: 900 });
