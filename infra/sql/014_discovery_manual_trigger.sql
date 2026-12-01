@@ -20,7 +20,8 @@ ALTER TABLE discovery_settings
 COMMENT ON COLUMN discovery_settings.manual_trigger_at IS
     '最近一次手动触发抓取（DISC-09）的受理时刻；NULL 表示从未手动触发过。';
 
-INSERT INTO schema_migration (id) VALUES ('014_discovery_manual_trigger')
-ON CONFLICT (id) DO NOTHING;
+INSERT INTO schema_migration (id, description) VALUES (
+    '014_discovery_manual_trigger', 'DISC-09 立即抓取：受理时刻列（原子限频）'
+) ON CONFLICT (id) DO NOTHING;
 
 COMMIT;
