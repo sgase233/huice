@@ -2,9 +2,14 @@
 .assistant-notice { display:flex; gap:.7rem; align-items:baseline; border-bottom:1px solid var(--line); padding:0 0 1rem; color:var(--muted); font-size:.85rem; }
 .assistant-notice strong { color:var(--ink); white-space:nowrap; }
 .assistant-layout { display:grid; grid-template-columns:minmax(0,760px); justify-content:center; gap:2rem; align-items:start; }
-.assistant-layout.has-draft { grid-template-columns:minmax(0,1.25fr) minmax(290px,.85fr); }
-.assistant-conversation,.assistant-draft { min-width:0; padding-top:1.7rem; }
-.assistant-draft { border-left:1px solid var(--line); padding-left:2rem; }
+.assistant-conversation { min-width:0; padding-top:1.7rem; }
+.assistant-draft { width:min(560px, calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:1.5rem; border:1px solid var(--line); border-radius:1rem; background:var(--surface); color:var(--ink); }
+.assistant-draft::backdrop { background:rgb(0 0 0 / .55); }
+[data-theme="dark"] .assistant-draft { --surface:#202020; --ink:#eee; --muted:#b7b7b7; --line:#414141; }
+.app-shell .main-content .assistant-draft-card { display:grid; gap:.35rem; width:min(100%, 320px); margin-top:.75rem; padding:1rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); color:var(--ink); text-align:left; }
+[data-theme="dark"] .app-shell .main-content .assistant-draft-card { background:#202020; border-color:#414141; color:#eee; }
+[data-theme="dark"] .assistant-draft-card span { color:#b7b7b7; }
+.assistant-draft-card span { color:var(--muted); font-size:.85rem; }
 .assistant-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; }
 .assistant-heading h2 { font-size:1rem; margin:0 0 .2rem; }
 .assistant-heading p,.assistant-heading > span { margin:0; color:var(--muted); font-size:.82rem; }
@@ -37,5 +42,5 @@
 .assistant-item summary { cursor:pointer; color:var(--ink); }
 .assistant-item details p { margin:.5rem 0 0; }
 .assistant-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:1rem; }
-@media (max-width:900px) { .assistant-layout.has-draft { grid-template-columns:minmax(0,1fr); gap:1rem; } .assistant-draft { border-left:0; border-top:1px solid var(--line); padding:1.5rem 0 0; } .assistant-messages { min-height:10rem; } }
+@media (max-width:900px) { .assistant-messages { min-height:10rem; } }
 @media (max-width:480px) { .assistant-notice { display:block; } .assistant-notice strong { display:block; } .assistant-compose > div { align-items:flex-start; } }
