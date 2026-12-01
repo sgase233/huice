@@ -60,7 +60,7 @@
 .assistant-item details { margin-top:.7rem; font-size:.85rem; color:var(--muted); overflow-wrap:anywhere; }
 .assistant-item summary { cursor:pointer; color:var(--ink); }
 .assistant-item details p { margin:.5rem 0 0; }
-.assistant-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:1rem; }
+.assistant-actions { display:flex; justify-content:flex-end; gap:.5rem; flex-wrap:wrap; margin-top:1rem; }
 @media (max-width:900px) { .assistant-messages { min-height:10rem; } }
 @media (max-width:480px) { .assistant-notice { display:block; } .assistant-notice strong { display:block; } .assistant-compose > div { align-items:flex-start; } }
 

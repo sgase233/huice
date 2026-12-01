@@ -81,7 +81,7 @@ test('补齐后仅通过 @ 生成草稿，卡片弹窗可修改保存且可继�
   await expect(dialog.locator('.assistant-draft-scroll')).toHaveCSS('scrollbar-width', 'none');
   await expect(dialog.getByRole('button', { name: '关闭' })).toHaveCSS('border-radius', '50%');
   await dialog.getByRole('checkbox', { name: '营业收入' }).uncheck();
-  await dialog.getByRole('button', { name: '模拟保存 1 项' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('status')).toHaveText('已模拟保存 1 项');
   await expect(page.getByRole('status')).toHaveCount(0, { timeout: 4000 });
