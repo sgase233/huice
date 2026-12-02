@@ -80,11 +80,6 @@ class Settings:
     obs_bucket: str = ""
     obs_endpoint: str = ""
     obs_ak: str = ""
-    #: OCR（惠说惠做的图片/扫描件识别）；四项全为空表示未启用。
-    ocr_endpoint: str = ""
-    ocr_project_id: str = ""
-    ocr_ak: str = ""
-    ocr_sk: str = ""
     obs_sk: str = ""
     #: 注册/登录写请求必须与此同源（#54 D1.6）。空串时取 CORS_ORIGINS 的第一项。
     public_origin: str = ""
@@ -249,16 +244,6 @@ class Settings:
             if deepseek_base_url and not _is_https_or_http_url(deepseek_base_url):
                 problems.append("DEEPSEEK_BASE_URL")
 
-        # OCR 四项要么全配、要么全空：只配一半是最常见的配置事故，启动时按名字报出来，
-        # 不要让它在第一次上传图片时变成 503。
-        ocr_endpoint = _text(env, "OCR_ENDPOINT", "")
-        ocr_project_id = _text(env, "OCR_PROJECT_ID", "")
-        ocr_ak = _text(env, "OCR_AK", "")
-        ocr_sk = _text(env, "OCR_SK", "")
-        ocr_values = (ocr_endpoint, ocr_project_id, ocr_ak, ocr_sk)
-        if any(ocr_values) and not all(ocr_values):
-            problems.append("OCR_ENDPOINT/OCR_PROJECT_ID/OCR_AK/OCR_SK")
-
         obs_bucket = _text(env, "OBS_BUCKET", "")
         obs_endpoint = _text(env, "OBS_ENDPOINT", "")
         obs_ak = _text(env, "OBS_AK", "")
@@ -298,10 +283,6 @@ class Settings:
             obs_bucket=obs_bucket,
             obs_endpoint=obs_endpoint,
             obs_ak=obs_ak,
-            ocr_endpoint=ocr_endpoint,
-            ocr_project_id=ocr_project_id,
-            ocr_ak=ocr_ak,
-            ocr_sk=ocr_sk,
             obs_sk=obs_sk,
             public_origin=public_origin,
             reviewer_signup_key=reviewer_signup_key,

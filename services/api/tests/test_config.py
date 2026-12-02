@@ -273,29 +273,3 @@ def test_lifecycle_flag_only_accepts_true_or_false():
     with pytest.raises(ConfigError) as info:
         Settings.from_env(env(RUN_LIFECYCLE_CONTRACT_ENABLED="maybe"))
     assert "RUN_LIFECYCLE_CONTRACT_ENABLED" in error_names(info.value)
-
-
-def test_ocr_must_be_all_or_nothing():
-    """只配一半是最常见的配置事故：启动时就按名字报出来，别等到第一次上传图片。"""
-
-    with pytest.raises(ConfigError) as info:
-        Settings.from_env(env(OCR_ENDPOINT="ocr.cn-north-4.myhuaweicloud.com", OCR_AK="AK-only"))
-    message = error_names(info.value)
-    assert "OCR_ENDPOINT/OCR_PROJECT_ID/OCR_AK/OCR_SK" in message
-    assert "AK-only" not in message
-
-
-def test_ocr_settings_are_optional():
-    settings = Settings.from_env(env())
-    assert settings.ocr_endpoint == ""
-    assert settings.ocr_ak == ""
-
-    complete = Settings.from_env(
-        env(
-            OCR_ENDPOINT="ocr.cn-north-4.myhuaweicloud.com",
-            OCR_PROJECT_ID="0123456789abcdef0123456789abcdef",
-            OCR_AK="AK-test",
-            OCR_SK="SK-test",
-        )
-    )
-    assert complete.ocr_project_id == "0123456789abcdef0123456789abcdef"

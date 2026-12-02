@@ -8,9 +8,6 @@
 # 维护约束：升级任一依赖后必须重新生成，并在干净虚拟环境中复现后再提交。
 # 本次更新：新增 esdk-obs-python 3.26.6 及其传递依赖（requests/urllib3/crcmod/pycryptodome/charset-normalizer），用于 OBS 对象存储实现。
 # 本次更新（2026-10-26）：新增 redis 8.1.0（纯 Python，无传递依赖），用于 app/integrations/cache.py 的版本化求值缓存。
-# 本次更新（2026-12-02）：新增 pymupdf 1.28.2（无传递依赖），用于把扫描版 PDF 的页面渲染成图片再走 OCR；未安装时只影响扫描件，其它功能不受影响。
-PyYAML==6.0.3
-Pygments==2.21.0
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
@@ -28,22 +25,23 @@ httptools==0.9.0
 httpx==0.28.1
 idna==3.20
 iniconfig==2.3.1
-jsonschema-specifications==2025.9.1
 jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
 opentelemetry-api==1.45.1
 packaging==26.3
 pluggy==1.7.0
+psycopg==3.3.6
 psycopg-binary==3.3.6
 psycopg-pool==3.3.3
-psycopg==3.3.6
 pycryptodome==4.1.0
 pydantic==2.14.1
 pydantic_core==2.50.1
-pymupdf==1.28.2
+Pygments==2.21.0
 pypdf==6.21.2
 pytest==9.1.1
 python-dotenv==1.2.4
 python-multipart==0.0.32
+PyYAML==6.0.3
 redis==8.1.0
 referencing==0.37.0
 requests==2.34.2
