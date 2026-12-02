@@ -144,6 +144,9 @@ x-e2-runtime-model:
     oversize: 响应体超过 2 MiB。
     timeout: 单页请求超时或整轮 30 分钟超时。
     lock_lost: 运行期间专用连接断开，锁随之丢失；本轮所有写入都已随事务回滚。
+    never_started: >-
+      受理了但没开跑（DISC-09）：子进程启动后发现功能已关闭、连接不可用、进程崩溃，
+      或受理后超过 10 分钟仍停在 queued 被回收。202 的 runId 一定能查到这条终态。
   distinction: >-
     「没有新政策」与「抓取失败」是两个字段而不是一句文案：run.status=succeeded 且
     terminalReason=no_new_policy 与 status=failed 且 terminalReason=fetch_failed 不可能混。
@@ -1143,6 +1146,7 @@ components:
             - oversize
             - timeout
             - lock_lost
+            - never_started
           - type: 'null'
         sourcesChecked:
           type: integer

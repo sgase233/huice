@@ -783,6 +783,7 @@ DiscoveryTerminalReason = Literal[
     "oversize",
     "timeout",
     "lock_lost",
+    "never_started",
 ]
 CandidateStatus = Literal[
     "pending_review", "extraction_failed", "submitted", "discarded", "expired"

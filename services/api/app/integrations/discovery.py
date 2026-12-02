@@ -365,6 +365,22 @@ class DiscoveryRepository:
                 (reason, finished_at, run_id),
             )
 
+    def close_stale_queued(self, *, now: datetime, older_than_seconds: int = 600) -> int:
+        """把长期停在 queued 的受理行收成终态（进程崩了、或根本没起来）。
+
+        每次受理与每轮运行开头都会扫一遍：用户拿着 202 的 runId 总能等到一个终态，
+        而不是永远看不到结果（M2 在 #87 复审 P1）。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_run SET status = 'failed', "
+                "terminal_reason = 'never_started', finished_at = %s "
+                "WHERE status = 'queued' AND started_at < %s - make_interval(secs => %s)",
+                (now, now, older_than_seconds),
+            )
+            return cur.rowcount
+
     def drop_queued_run(self, *, run_id: UUID) -> None:
         """启动器直接失败（例如无法 fork）时把这行删掉：它代表的那次运行从未存在过。"""
 

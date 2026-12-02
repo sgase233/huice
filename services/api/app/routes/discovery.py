@@ -217,6 +217,8 @@ def start_discovery_run(request: Request) -> DiscoveryRunAcceptance:
         raise ApiProblem(409, "DISCOVERY_DISABLED", "政策发现当前未启用，请先启用再抓取。")
 
     now = datetime.now(timezone.utc)
+    # 受理前先收尸：上次受理后进程没起来的行要留终态，用户按 runId 才等得到结果。
+    discovery.close_stale_queued(now=now)
     latest = discovery.latest_run()
     if latest is not None and latest["status"] == "running":
         # running 记录有两种来源：真的在跑（库层运行锁被持有），或者进程被杀留下的陈旧行。

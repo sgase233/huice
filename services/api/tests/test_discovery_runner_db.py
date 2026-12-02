@@ -1508,3 +1508,50 @@ def test_a_queued_run_is_closed_as_skipped_when_the_lock_is_taken(
         (run_id,),
     )
     assert row == ("failed", "lock_lost")
+
+
+def test_a_queued_run_closed_after_disable_is_marked_never_started(
+    db, discovery, database_url_schema
+):
+    """受理之后、runner 读配置前被关闭：这行要有终态，不能永远 queued（#87 复审 P1）。"""
+
+    from datetime import datetime, timezone
+
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+    configure(discovery, enabled=False)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.reason == "disabled"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+
+
+def test_a_stale_queued_run_is_closed_by_the_sweeper(discovery, database_url_schema):
+    """进程崩了、根本没起来的受理行：下一次运行开头按 10 分钟阈值收成终态。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+
+    assert discovery.close_stale_queued(now=now) == 1
+
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    # 再扫一遍不会重复计数（已经是终态）
+    assert discovery.close_stale_queued(now=now) == 0

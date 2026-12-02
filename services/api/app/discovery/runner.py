@@ -147,13 +147,25 @@ class DiscoveryRunner:
         返回的 202 总能追到自己的结果（M2 在 #87 复审 P1）。
         """
 
+        # 先收尸：长期停在 queued 的受理行（进程崩了、或根本没起来）要有终态。
+        self._repository.close_stale_queued(now=self._now())
+
         settings = self._repository.get_settings()
         if not settings["enabled"]:
+            if run_id is not None:
+                # 受理之后才被关闭：这一行必须收成终态，不能永远 queued（#87 复审 P1）。
+                self._repository.mark_run_skipped(
+                    run_id=run_id, reason="never_started", finished_at=self._now()
+                )
             return DiscoveryOutcome(ran=False, reason="disabled", detail="后台未启用自动发现。")
 
         now = self._now()
         next_run_at = settings["next_run_at"]
         if not force and next_run_at is not None and now < next_run_at:
+            if run_id is not None:
+                self._repository.mark_run_skipped(
+                    run_id=run_id, reason="never_started", finished_at=now
+                )
             return DiscoveryOutcome(
                 ran=False,
                 reason="not_due",
@@ -189,8 +201,16 @@ class DiscoveryRunner:
                 finally:
                     self._release_lock(conn)
         except OperationalError as exc:
-            # 连专用连接都开不起来：本轮一个字节都没写。
+            # 连专用连接都开不起来：本轮一个字节都没写；受理行也收成终态。
             logger.warning("发现运行无法建立可用的数据库连接：%s", type(exc).__name__)
+            if run_id is not None:
+                try:
+                    self._repository.mark_run_skipped(
+                        run_id=run_id, reason="never_started", finished_at=self._now()
+                    )
+                except OperationalError:
+                    # 数据库还是不可用：留给下一次运行开头的超时回收。
+                    logger.debug("受理行回收失败，留给超时回收")
             return DiscoveryOutcome(ran=False, reason="lock_lost", detail="数据库连接不可用。")
 
     # ------------------------------------------------------------------ 锁

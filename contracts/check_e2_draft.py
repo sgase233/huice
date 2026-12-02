@@ -78,6 +78,7 @@ TERMINAL_REASONS = {
     "oversize",
     "timeout",
     "lock_lost",
+    "never_started",
 }
 CANDIDATE_STATES = {
     "pending_review",

@@ -48,6 +48,7 @@ class StubDiscovery:
         self.last_manual = last_manual
         self.claimed: datetime | None = None
         self.queued: list[tuple] = []
+        self.swept: list = []
         self.dropped: list = []
         self.released: list = []
 
@@ -80,6 +81,10 @@ class StubDiscovery:
 
     def release_manual_trigger(self, *, claimed_at: datetime) -> None:
         self.released.append(claimed_at)
+
+    def close_stale_queued(self, *, now: datetime, older_than_seconds: int = 600) -> int:
+        self.swept.append(now)
+        return 0
 
 
 def _run_row(*, trigger: str, seconds_ago: float, status: str = "succeeded") -> dict:
@@ -138,6 +143,8 @@ def test_a_manual_run_is_accepted_and_launched_once(app, reviewer, launcher):
     assert timedelta(seconds=WINDOW - 5) < next_allowed - datetime.now(timezone.utc)
     assert len(launcher) == 1
     assert app.state.discovery.queued == [(launcher[0], "api")]
+    # 受理前扫过一遍陈旧 queued 行
+    assert len(app.state.discovery.swept) == 1
 
 
 def test_a_disabled_discovery_is_rejected_without_launching(app, reviewer, launcher):
