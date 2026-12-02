@@ -51,3 +51,25 @@ test('减少动态效果，深色主题与认证入口', async ({ page }) => {
   await page.getByRole('link', { name: '注册', exact: true }).click();
   await expect(page.getByRole('button', { name: '账号与退出' })).toBeVisible();
 });
+
+test('标题逐行入场，切换主题保留滚动位置并与首页共享偏好', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+  await page.goto('/demo/home');
+  const lines = page.locator('.hd h1 .home-reveal-line > span');
+  await expect(lines.first()).toHaveCSS('animation-name', 'home-text-reveal');
+  await expect(lines.first()).toHaveCSS('animation-duration', '1.6s');
+  await expect(lines.last()).toHaveCSS('animation-delay', '0.2s');
+  await page.evaluate(() => scrollTo({ top: 240, behavior: 'instant' }));
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => scrollY)).toBe(240);
+  await page.reload();
+  await expect(page.locator('.hd-sheet').first()).toHaveCSS('background-color', 'rgb(37, 37, 37)');
+  await page.locator('.hd-brand').click();
+  await expect(page.getByRole('button', { name: '切换浅色模式' })).toBeVisible();
+  await page.goto('/demo/home');
+  await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await expect(page.locator('.hd')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(lines.first()).toHaveCSS('animation-name', 'none');
+});

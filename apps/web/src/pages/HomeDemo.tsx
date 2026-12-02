@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { HomeAbout, HomeFooter } from '../components/HomeClosing';
+import ThemeToggle from '../components/ThemeToggle';
 import cover from '../assets/home/review-desk.webp';
 import '../styles/home-demo.css';
 
@@ -60,13 +61,13 @@ export default function HomeDemo() {
     <a className="skip-link" href="#demo-process">跳到使用流程</a>
     <header className="hd-top"><div className="hd-wrap hd-nav">
       <a className="hd-brand" href="/"><b>惠</b>惠策协同</a>
-      <nav aria-label="账号入口"><a href="/#enterprise">登录</a><a className="hd-register" href="/?auth=register#enterprise">注册</a></nav>
+      <nav aria-label="账号入口"><a href="/#enterprise">登录</a><a href="/?auth=register#enterprise">注册</a><ThemeToggle /></nav>
     </div></header>
     <main>
       <section className="hd-stage"><div className="hd-cover">
         <div className="hd-photo"><img src={cover} alt="在木桌上执笔核对财务资料" fetchPriority="high"/></div>
         <div className="hd-wrap hd-copy"><p className="hd-kicker">企业政策核对工作台</p>
-          <h1>看懂政策，<br/>从核对依据开始。</h1>
+          <h1><span className="home-reveal-line"><span>看懂政策，</span></span><span className="home-reveal-line"><span>从核对依据开始。</span></span></h1>
           <p className="hd-lead">从企业情况出发，查看政策机会、核对适用条件，<br/>整理下一步需要准备的资料。</p>
         </div>
       </div></section>
