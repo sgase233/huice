@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 from uuid import UUID
 
-from psycopg import Connection
+from psycopg import Connection, OperationalError
 from psycopg.rows import dict_row
 
 from ..db import Database
@@ -379,6 +379,38 @@ class DiscoveryRepository:
                 "finished_at = %s WHERE id = %s AND status = 'queued'",
                 (reason, finished_at, run_id),
             )
+
+    def recover_crashed_running(self, *, now: datetime) -> int:
+        """把「进程已死、行还停在 running」的记录收成终态（failed/lock_lost）。
+
+        判据不是时间，而是**运行锁是否有人持有**：先真的去抢与 runner 同一把 advisory lock。
+
+        - 抢到 → 说明当前没有任何一轮在跑，任何 ``running`` 行都是残留，可安全收尾；随后立刻解锁；
+        - 抢不到 → 有进程正持锁跑着，**一个字节都不改**，避免把正常运行误判成失败。
+
+        这样「进程崩了、用户只刷新页面」也能看到终态，而不必等下一轮抓取（#87 复审 P1）。
+        """
+
+        try:
+            with self._db.dedicated_connection() as conn:
+                taken = conn.execute(
+                    "SELECT pg_try_advisory_lock(hashtext('huice.discovery'))"
+                ).fetchone()[0]
+                if not taken:
+                    return 0
+                try:
+                    cursor = conn.execute(
+                        "UPDATE discovery_run SET status = 'failed', "
+                        "terminal_reason = 'lock_lost', finished_at = %s "
+                        "WHERE status = 'running'",
+                        (now,),
+                    )
+                    return cursor.rowcount
+                finally:
+                    conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+        except OperationalError:
+            # 数据库暂时不可用：这一轮什么也没改，等下次读列表/触发再试。
+            return 0
 
     def close_stale_queued(self, *, now: datetime, older_than_seconds: int = 600) -> int:
         """把长期停在 queued 的受理行收成终态（进程崩了、或根本没起来）。

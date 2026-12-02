@@ -1146,3 +1146,60 @@ def test_polling_the_run_list_recovers_a_stale_queued_run(
         (run_id,),
     )
     assert row == ("failed", "never_started")
+
+
+def test_polling_recovers_a_crashed_running_run(app_db, reviewer, database_url_schema):
+    """子进程接管后崩溃（没人持锁）：只轮询运行记录也能看到终态（#87 复审 P1）。"""
+
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    run_id = uuid4()
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+    # 把它推到 running（模拟子进程已接管），然后「进程崩掉」——没有任何人持锁。
+    with psycopg.connect(database_url_schema) as conn:
+        conn.execute(
+            "UPDATE discovery_run SET status = 'running' WHERE id = %s", (run_id,)
+        )
+
+    response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "lock_lost")
+
+
+def test_polling_does_not_touch_a_run_whose_lock_is_held(
+    app_db, reviewer, database_url_schema
+):
+    """正常运行仍持锁时，轮询不能把它误判成失败（#87 复审 P1 的第二条验收）。"""
+
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    run_id = uuid4()
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+    with psycopg.connect(database_url_schema) as conn:
+        conn.execute("UPDATE discovery_run SET status = 'running' WHERE id = %s", (run_id,))
+    with psycopg.connect(database_url_schema, autocommit=True) as holder:
+        holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+        finally:
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("running", None)
