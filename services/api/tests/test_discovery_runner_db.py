@@ -1564,6 +1564,7 @@ def test_a_recovered_run_is_not_resurrected_by_a_late_child(
 
     from datetime import datetime, timedelta, timezone
 
+    configure(discovery)  # 功能必须是启用的，否则会在接管之前就以 disabled 早退
     now = datetime.now(timezone.utc)
     run_id = uuid4()
     discovery.queue_run(
