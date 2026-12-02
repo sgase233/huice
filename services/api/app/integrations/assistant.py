@@ -106,15 +106,25 @@ class AssistantRepository:
         kind: str,
         text: str,
         page_count: int,
+        pages: list[dict[str, Any]] | None = None,
     ) -> UUID:
         file_id = uuid4()
         with self._db.connection() as conn, conn.transaction():
             self._execute(
                 conn,
                 "INSERT INTO assistant_file "
-                "(id, user_id, file_name, kind, text, page_count, char_count) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (file_id, user_id, name, kind, text, page_count, len(text)),
+                "(id, user_id, file_name, kind, text, page_count, char_count, pages) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+                (
+                    file_id,
+                    user_id,
+                    name,
+                    kind,
+                    text,
+                    page_count,
+                    len(text),
+                    json.dumps(pages or [], ensure_ascii=False),
+                ),
             )
         return file_id
 
@@ -123,7 +133,7 @@ class AssistantRepository:
             return []
         with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                "SELECT id, file_name, kind, text, page_count, char_count "
+                "SELECT id, file_name, kind, text, page_count, char_count, pages "
                 "FROM assistant_file WHERE user_id = %s AND id = ANY(%s)",
                 (user_id, [str(file_id) for file_id in file_ids]),
             )

@@ -104,3 +104,33 @@ def test_wants_summary_only_when_the_message_starts_with_the_mention():
     assert wants_summary("@惠说惠做")
     assert wants_summary("  @惠说惠做 帮我整理")
     assert not wants_summary("请帮我@惠说惠做")
+
+
+def test_items_from_a_file_point_at_the_file_and_page():
+    from app.assistant.service import FilePage
+
+    page = FilePage(
+        file_id="11111111-1111-4111-8111-111111111111",
+        name="财报.pdf",
+        page=3,
+        text="2026 年研发费用 120 万元。",
+    )
+    reply = build_reply(text="@惠说惠做", messages=[], current_values={}, file_pages=[page])
+
+    assert reply.kind == "profile_draft"
+    [item] = reply.items
+    evidence = item.evidence[0]
+    assert str(evidence.file_id) == "11111111-1111-4111-8111-111111111111"
+    assert evidence.page == 3
+    assert evidence.quote in page.text
+    assert evidence.message_id is None
+
+
+def test_a_page_without_text_contributes_nothing():
+    from app.assistant.service import FilePage
+
+    blank = FilePage(file_id="f", name="扫描件.pdf", page=1, text="   ", ocr=True)
+    reply = build_reply(text="@惠说惠做", messages=[], current_values={}, file_pages=[blank])
+
+    assert reply.kind == "reply"
+    assert reply.items == []

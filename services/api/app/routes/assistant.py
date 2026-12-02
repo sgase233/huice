@@ -18,7 +18,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request, Response, UploadFile
 
-from ..assistant.service import ConversationMessage, build_reply, wants_summary
+from ..assistant.service import ConversationMessage, FilePage, build_reply, wants_summary
 from ..domain.fact_labels import label_of
 from ..errors import ApiProblem
 from ..integrations.ocr import OcrError
@@ -93,10 +93,22 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
     messages.append(ConversationMessage(id=body.client_message_id, text=composed))
 
     enterprise_id, current_values = _enterprise_values(request, identity)
+    pages = [
+        FilePage(
+            file_id=str(item["id"]),
+            name=item["file_name"],
+            page=int(page.get("page", 1)),
+            text=str(page.get("text") or ""),
+            ocr=bool(page.get("ocr")),
+        )
+        for item in files
+        for page in (item.get("pages") or [])
+    ]
     reply = build_reply(
         text=composed if not text else text,
         messages=messages,
         current_values=current_values,
+        file_pages=pages,
     )
 
     if enterprise_id is None:
@@ -185,6 +197,7 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             ) from None
         text = result.text
         page_count = 1
+        pages = [{"page": 1, "text": text, "ocr": True}]
         kind = "image"
     elif suffix == "txt":
         if len(raw) > MAX_TEXT_BYTES:
@@ -194,6 +207,7 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
         except UnicodeDecodeError:
             raise ApiProblem(422, "VALIDATION_ERROR", "TXT 需要 UTF-8 编码。") from None
         page_count = 1
+        pages = [{"page": 1, "text": text, "ocr": False}]
         kind = "text"
     else:
         from pypdf import PdfReader
@@ -225,7 +239,12 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             )
 
     file_id = _repository(request).save_file(
-        identity.user_id, name=name, kind=kind, text=text, page_count=page_count
+        identity.user_id,
+        name=name,
+        kind=kind,
+        text=text,
+        page_count=page_count,
+        pages=pages,
     )
     return AssistantFileInfo(
         file_id=file_id,

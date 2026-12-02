@@ -59,12 +59,17 @@ _INDUSTRY_HINT = re.compile(r"(?:我们|本企业|公司)?(?:是|做|从事|属�
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """从用户原话里读到的一条候选事实。"""
+    """从用户原话或上传文件里读到的一条候选事实。
+
+    ``message_id`` 与 ``file_id/page`` 二选一：对话来的指向消息，文件来的指向「哪个文件第几页」。
+    """
 
     key: str
     value: str
     quote: str
-    message_id: str
+    message_id: str | None = None
+    file_id: str | None = None
+    page: int | None = None
     year: int | None = None
 
     @property
@@ -72,6 +77,17 @@ class Candidate:
         if self.year is None:
             return None
         return Period(start_date=date(self.year, 1, 1), end_date=date(self.year, 12, 31))
+
+
+@dataclass(frozen=True, slots=True)
+class FilePage:
+    """上传文件的一页文本；``ocr`` 表示这一页是识别出来的（可信度与文本层不同）。"""
+
+    file_id: str
+    name: str
+    page: int
+    text: str
+    ocr: bool = False
 
 
 @dataclass(slots=True)
@@ -135,38 +151,71 @@ def _key_for(segment: str) -> str | None:
     return None
 
 
-def analyse(messages: list[ConversationMessage]) -> Analysis:
-    """从**整个会话**的用户消息里抽候选；期间用最后提到的年份补齐（用户补充年度）。"""
+def analyse(
+    messages: list[ConversationMessage], file_pages: list[FilePage] | None = None
+) -> Analysis:
+    """从**整个会话**（聊天 + 上传文件的分页文本）里抽候选。
+
+    期间用「最后提到的年份」补齐——用户先说金额、后补年度也能拼成完整的事实。
+    每条候选都记住它从哪来：聊天的带 ``message_id``，文件的带 ``file_id + page``。
+    """
 
     analysis = Analysis()
+
+    def scan(
+        sentence: str,
+        *,
+        message_id: str | None,
+        file_id: str | None,
+        page: int | None,
+    ) -> None:
+        year_match = _YEAR.search(sentence)
+        year = int(year_match.group("year")) if year_match else None
+        if year is not None:
+            analysis.year = year
+
+        # 一句话里可能有多个金额（「研发费用 12 万元，营业收入 300 万元」）：
+        # 逐个金额就近匹配字段名——取金额前面那一小段，谁离得近算谁的。
+        for amount_match in _AMOUNT.finditer(sentence):
+            value = _money(amount_match.group("num"), amount_match.group("unit"))
+            if value is None:
+                continue
+            prefix = sentence[: amount_match.start()][-12:]
+            key = _key_for(prefix) or _key_for(sentence)
+            if key is None:
+                continue
+            analysis.candidates.append(
+                Candidate(
+                    key=key,
+                    value=value,
+                    quote=sentence,
+                    message_id=message_id,
+                    file_id=file_id,
+                    page=page,
+                    year=year,
+                )
+            )
+
+        industry = _industry_candidate(sentence, message_id or (file_id or ""))
+        if industry is not None:
+            analysis.candidates.append(
+                Candidate(
+                    key=industry.key,
+                    value=industry.value,
+                    quote=sentence,
+                    message_id=message_id,
+                    file_id=file_id,
+                    page=page,
+                )
+            )
+
     for message in messages:
         for sentence in _split(message.text):
-            year_match = _YEAR.search(sentence)
-            year = int(year_match.group("year")) if year_match else None
-            if year is not None:
-                analysis.year = year
-            # 一句话里可能有多个金额（「研发费用 12 万元，营业收入 300 万元」）：
-            # 逐个金额就近匹配字段名——取金额前面那一小段，谁离得近算谁的。
-            for amount_match in _AMOUNT.finditer(sentence):
-                value = _money(amount_match.group("num"), amount_match.group("unit"))
-                if value is None:
-                    continue
-                prefix = sentence[: amount_match.start()][-12:]
-                key = _key_for(prefix) or _key_for(sentence)
-                if key is None:
-                    continue
-                analysis.candidates.append(
-                    Candidate(
-                        key=key,
-                        value=value,
-                        quote=sentence,
-                        message_id=message.id,
-                        year=year,
-                    )
-                )
-            industry = _industry_candidate(sentence, message.id)
-            if industry is not None:
-                analysis.candidates.append(industry)
+            scan(sentence, message_id=message.id, file_id=None, page=None)
+
+    for file_page in file_pages or []:
+        for sentence in _split(file_page.text):
+            scan(sentence, message_id=None, file_id=file_page.file_id, page=file_page.page)
 
     # 用户补了年度但金额那句没带年份：用会话里最后的年份补齐，并回填到该候选。
     if analysis.year is not None:
@@ -176,6 +225,8 @@ def analyse(messages: list[ConversationMessage]) -> Analysis:
                 value=item.value,
                 quote=item.quote,
                 message_id=item.message_id,
+                file_id=item.file_id,
+                page=item.page,
                 year=item.year or analysis.year,
             )
             for item in analysis.candidates
@@ -202,7 +253,12 @@ def _item(candidate: Candidate, current_value: object) -> AssistantItem:
         period=period,
         current_value=current_value,  # type: ignore[arg-type]
         evidence=[
-            AssistantEvidence(message_id=candidate.message_id, quote=candidate.quote)
+            AssistantEvidence(
+                message_id=candidate.message_id,
+                file_id=candidate.file_id,
+                page=candidate.page,
+                quote=candidate.quote,
+            )
         ],
     )
 
@@ -212,11 +268,12 @@ def build_reply(
     text: str,
     messages: list[ConversationMessage],
     current_values: dict[tuple[str, str], object],
+    file_pages: list[FilePage] | None = None,
 ) -> AssistantReply:
     """一轮对话的结论。``current_values`` 是画像里同 (key, 期间) 的现成值，用于「原值」。"""
 
     summarising = wants_summary(text)
-    analysis = analyse(messages)
+    analysis = analyse(messages, file_pages)
 
     if analysis.missing_period is not None:
         key = analysis.missing_period.key

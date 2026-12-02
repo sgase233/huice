@@ -35,7 +35,7 @@ class StubAssistant:
         self.files = {}
         self.reset_calls += 1
 
-    def save_file(self, user_id, *, name, kind, text, page_count):
+    def save_file(self, user_id, *, name, kind, text, page_count, pages=None):
         file_id = uuid4()
         self.files[str(file_id)] = {
             "id": file_id,
@@ -44,6 +44,7 @@ class StubAssistant:
             "text": text,
             "page_count": page_count,
             "char_count": len(text),
+            "pages": pages or [],
         }
         return file_id
 
