@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { HomeAbout, HomeFooter } from '../components/HomeClosing';
 import cover from '../assets/home/review-desk.webp';
-import mobileCover from '../assets/home/review-desk-mobile.webp';
 import '../styles/home-demo.css';
 
 // Cover photograph: Mohamed Hamdi, Pexels, photo 16282318.
@@ -65,10 +64,10 @@ export default function HomeDemo() {
     </div></header>
     <main>
       <section className="hd-stage"><div className="hd-cover">
-        <picture><source media="(max-width: 700px)" srcSet={mobileCover}/><img src={cover} alt="在木桌上执笔核对财务资料" fetchPriority="high"/></picture>
+        <div className="hd-photo"><img src={cover} alt="在木桌上执笔核对财务资料" fetchPriority="high"/></div>
         <div className="hd-wrap hd-copy"><p className="hd-kicker">企业政策核对工作台</p>
           <h1>看懂政策，<br/>从核对依据开始。</h1>
-          <p className="hd-lead">从企业情况出发，查看政策机会、核对适用条件，<br className="hd-wide"/>整理下一步需要准备的资料。</p>
+          <p className="hd-lead">从企业情况出发，查看政策机会、核对适用条件，<br/>整理下一步需要准备的资料。</p>
         </div>
       </div></section>
       <section id="demo-process" className="hd-wrap hd-process">

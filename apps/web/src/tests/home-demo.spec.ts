@@ -1,23 +1,35 @@
 import { expect, test } from '@playwright/test';
 
-for (const [width, height, bar] of [[1440, 900, 72], [390, 844, 60]]) {
+for (const [width, height, bar] of [[1440, 900, 72], [2520, 1200, 72]]) {
   test(`封面与时间线可随滚动往返 · ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto('/demo/home');
     const cover = page.locator('.hd-cover');
     await expect(cover).toHaveCSS('height', height + 'px');
-    await expect.poll(() => page.locator('picture img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect.poll(() => page.locator('.hd-photo img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     const scroll = (y: number) => page.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), y);
-    await scroll(height / 2);
+    const photo = page.locator('.hd-photo');
+    expect(await photo.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+    await expect(page.locator('.hd-nav')).toHaveCSS('border-bottom-width', '0px');
+    const pills = page.locator('.hd-nav nav a');
+    const initialButtons = await pills.evaluateAll(links => links.map(link => link.getBoundingClientRect().toJSON()));
+    expect(initialButtons[0].height).toBe(initialButtons[1].height);
+    for (const link of await pills.all()) await expect(link).toHaveCSS('border-radius', '99px');
+    await scroll((height - bar) / 2);
+    await expect.poll(() => photo.evaluate(el => Number(getComputedStyle(el).opacity))).toBeCloseTo(0.5, 2);
     await expect.poll(() => cover.evaluate(el => el.clientHeight)).toBeLessThan(height - 100);
     expect(await cover.evaluate(el => el.clientHeight)).toBeGreaterThan(bar);
     await page.locator('.hd-evidence').scrollIntoViewIfNeeded();
     await expect(cover).toHaveCSS('height', bar + 'px');
+    await expect(photo).toHaveCSS('opacity', '0');
+    await expect(cover).toHaveCSS('background-color', 'rgb(242, 138, 66)');
+    expect(await pills.evaluateAll(links => links.map(link => link.getBoundingClientRect().toJSON()))).toEqual(initialButtons);
     await expect.poll(() => page.locator('.hd-marker[data-reached]').count()).toBeGreaterThan(1);
     await page.locator('footer').scrollIntoViewIfNeeded();
     await expect(page.getByText('让政策信息更清晰，让每一步核对有迹可循。')).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await scroll(0);
+    await expect(photo).toHaveCSS('opacity', '1');
     await expect(cover).toHaveCSS('height', height + 'px');
   });
 }
