@@ -113,6 +113,7 @@ E1_ONLY_OPERATIONS = {
 #: 1.3/1.4 并入的 E3 统计操作与事实删除，不属于 E1 草案的 16 个基线端点。
 POST_E1_OPERATIONS = {
     "deleteFact",
+    "applyFactBatch",
     "getReviewWorkload",
     "getAssessmentRunTrends",
     "getProfileCompleteness",
@@ -248,6 +249,6 @@ def test_published_security_matches_current_classification():
                 problems.append(f"{method.upper()} {path}: {operation.get('security')} != {expected}")
     assert problems == [], "\n".join(problems)
     # 21 条是已发布契约（`contracts/openapi.yaml`）的路径数；另 6 条是 E2 的发现/候选
-    # 路径、3 条是 E3 的统计路径、4 条是 E4 的助手路径，已在跑但只写在各自的草案里。
+    # 路径、3 条是 E3 的统计路径、5 条是 E4 的助手与批量保存路径，已在跑但只写在各自的草案里。
     # 它们同样要过上面的 security 分类——草案评审通过并并入契约前，这份盘点把几批一起数着。
-    assert len(schema["paths"]) == 21 + 6 + 3 + 4
+    assert len(schema["paths"]) == 21 + 6 + 3 + 5

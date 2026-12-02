@@ -132,6 +132,89 @@ paths:
         '503':
           $ref: ./openapi.yaml#/components/responses/ApiFailure
 
+  /enterprises/{enterpriseId}/facts:
+    patch:
+      operationId: applyFactBatch
+      summary: 批量原子保存（草稿的一次确认）
+      description: >-
+        与单条 PATCH 的区别：**不带 If-Match**（覆盖提交时刻的最新值），只写请求里列出的
+        `(key, 期间)`，其它不变；任一字段不合法 → 422 且整批不写。幂等靠 Idempotency-Key，
+        重复提交返回首次结果（同键不同内容 → 409 IDEMPOTENCY_KEY_REUSED）。
+      tags: [assistant]
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: 与其它业务接口相同。
+      parameters:
+      - $ref: ./openapi.yaml#/components/parameters/EnterpriseId
+      - $ref: ./openapi.yaml#/components/parameters/CsrfToken
+      - $ref: ./openapi.yaml#/components/parameters/IdempotencyKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [key, value, unit, period, source]
+                    properties:
+                      key:
+                        $ref: ./openapi.yaml#/components/schemas/FactKey
+                      value:
+                        $ref: ./openapi.yaml#/components/schemas/FactValue
+                      unit:
+                        $ref: ./openapi.yaml#/components/schemas/FactUnit
+                      period:
+                        $ref: ./openapi.yaml#/components/schemas/Period
+                      source:
+                        $ref: ./openapi.yaml#/components/schemas/FactSource
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [enterprise, applied]
+                properties:
+                  enterprise:
+                    $ref: ./openapi.yaml#/components/schemas/Enterprise
+                  applied:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key, period]
+                      properties:
+                        key:
+                          $ref: ./openapi.yaml#/components/schemas/FactKey
+                        period:
+                          $ref: ./openapi.yaml#/components/schemas/Period
+                        previousValue:
+                          $ref: ./openapi.yaml#/components/schemas/FactValue
+        '401':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '403':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '404':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '409':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '422':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+
   /assistant/session:
     get:
       operationId: getAssistantSession

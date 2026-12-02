@@ -62,6 +62,7 @@ E4_OPERATIONS = {
     ("get", "/assistant/session"): "getAssistantSession",
     ("post", "/assistant/session/reset"): "resetAssistantSession",
     ("post", "/assistant/files"): "uploadAssistantFile",
+    ("patch", "/enterprises/{enterpriseId}/facts"): "applyFactBatch",
 }
 
 E1_OPERATIONS = {

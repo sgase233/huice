@@ -471,6 +471,9 @@ class RunSession:
             )
 
 
+BATCH_SCOPE = "enterprise-facts-batch"
+
+
 class PolicyRepository:
     def __init__(
         self,
@@ -1405,6 +1408,108 @@ class PolicyRepository:
         return _enterprise_of(
             row["id"], row["name_synthetic"], row["period_start"], row["period_end"], facts
         )
+
+    def apply_facts_batch(
+        self,
+        *,
+        enterprise_id: UUID,
+        facts: list[NormalizedFact],
+        trace_id: str,
+        idempotency_key: UUID,
+        fingerprint: str,
+    ) -> dict[str, Any]:
+        """批量原子写：全部成功或全部不保存（#49 的草稿保存）。
+
+        与单条 `update_fact` 的区别只有两点：**不做版本校验**（草稿要覆盖提交时刻的最新值，
+        这是产品口径），以及**带幂等键**——超时重试不能重复写。
+
+        顺序固定：行锁 → 回读幂等记录 → 回读现成值（给 `previousValue`）→ 逐条 upsert 与
+        失效事件 → 一条轨迹 → 写幂等记录，全部在同一事务里。
+        """
+
+        with self._db.connection() as conn, conn.transaction():
+            row = self._fetchone(
+                conn,
+                "SELECT id, name_synthetic, period_start, period_end FROM enterprise "
+                "WHERE id = %s FOR UPDATE",
+                (enterprise_id,),
+            )
+            if row is None:
+                raise ApiProblem(404, "ENTERPRISE_NOT_FOUND", "没有找到对应的企业画像。")
+
+            self.lock_idempotency_key(conn, BATCH_SCOPE, idempotency_key)
+            existing = self.read_idempotent(BATCH_SCOPE, idempotency_key, connection=conn)
+            if existing is not None:
+                if existing["fingerprint"] != fingerprint:
+                    raise ApiProblem(
+                        409,
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "同一个幂等键已用于另一批内容，请换一个键重试。",
+                    )
+                return existing["response"]
+
+            previous = {
+                (item.key, item.period_start, item.period_end): item.value
+                for item in self._load_facts(conn, enterprise_id)
+            }
+
+            applied: list[dict[str, Any]] = []
+            for fact in facts:
+                self._execute(conn, _UPSERT_FACT, self._fact_params(enterprise_id, fact))
+                self._execute(
+                    conn,
+                    _INSERT_FACT_EVENTS,
+                    {
+                        "enterprise_id": enterprise_id,
+                        "key": fact.key,
+                        "start": fact.period_start,
+                        "end": fact.period_end,
+                    },
+                )
+                applied.append(
+                    {
+                        "key": fact.key,
+                        "period": {
+                            "startDate": fact.period_start.isoformat(),
+                            "endDate": fact.period_end.isoformat(),
+                        },
+                        "previousValue": previous.get(
+                            (fact.key, fact.period_start, fact.period_end)
+                        ),
+                    }
+                )
+
+            self._insert_trace(
+                conn,
+                trace_id=trace_id,
+                stage="profile",
+                input_summary=f"批量更新 {len(facts)} 条事实",
+                output_summary="画像版本已更新",
+                policy_version_id=None,
+                model_or_rule_version="rule:profile@1",
+                elapsed_ms=0,
+            )
+            enterprise = _enterprise_of(
+                row["id"],
+                row["name_synthetic"],
+                row["period_start"],
+                row["period_end"],
+                self._load_facts(conn, enterprise_id),
+            )
+            payload = {
+                "enterprise": enterprise.model_dump(by_alias=True, mode="json"),
+                "applied": applied,
+            }
+            self.save_idempotent(
+                BATCH_SCOPE,
+                idempotency_key,
+                fingerprint,
+                payload,
+                uuid4(),
+                usage_semantics="explicit",
+                connection=conn,
+            )
+            return payload
 
     def delete_fact(
         self,
