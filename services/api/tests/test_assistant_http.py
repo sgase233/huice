@@ -326,14 +326,19 @@ def test_scanned_pdf_pages_are_ocr_ed_when_a_renderer_is_present(app, assistant,
     assert body["charCount"] == len("2026 年研发费用 120 万元")
 
 
-def test_scanned_pdf_without_renderer_explains_why(app, assistant):
+def test_scanned_pdf_without_renderer_explains_why(app, assistant, monkeypatch):
     """没有渲染组件时不假装识别：仍返回 422，并告诉你下一步怎么办。"""
 
     import io as _io
     from pypdf import PdfWriter
 
+    from app.assistant import pdf_render
     from app.integrations.ocr import OcrResult
 
+    def unavailable(raw, index):
+        raise pdf_render.RendererUnavailable("pymupdf")
+
+    monkeypatch.setattr(pdf_render, "render_page_png", unavailable)
     app.state.ocr = type("C", (), {"recognize": lambda self, image: OcrResult(text="x")})()
     client = _login(app, "assistant.pdf.norenderer")
 
@@ -349,3 +354,22 @@ def test_scanned_pdf_without_renderer_explains_why(app, assistant):
 
     assert response.status_code == 422
     assert "图片" in response.json()["error"]["message"]
+
+
+def test_the_real_renderer_turns_a_pdf_page_into_png():
+    """渲染这层不只用 monkeypatch：真的用 PyMuPDF 渲染一页，拿到 PNG 字节。"""
+
+    import io as _io
+
+    pytest.importorskip("pymupdf")
+    from pypdf import PdfWriter
+
+    from app.assistant.pdf_render import render_page_png, renderer_available
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    buffer = _io.BytesIO()
+    writer.write(buffer)
+
+    assert renderer_available() is True
+    assert render_page_png(buffer.getvalue(), 0).startswith(bytes([0x89]) + b"PNG")

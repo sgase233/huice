@@ -20,11 +20,11 @@ def render_page_png(raw: bytes, page_index: int, *, dpi: int = DEFAULT_DPI) -> b
     """渲染第 ``page_index``（从 0 起）页；没有渲染组件时抛 ``RendererUnavailable``。"""
 
     try:
-        import fitz  # type: ignore[import-not-found]
+        import pymupdf  # type: ignore[import-not-found]
     except ModuleNotFoundError:
         raise RendererUnavailable("pymupdf") from None
 
-    with fitz.open(stream=raw, filetype="pdf") as document:
+    with pymupdf.open(stream=raw, filetype="pdf") as document:
         page = document.load_page(page_index)
         pixmap = page.get_pixmap(dpi=dpi)
         return pixmap.tobytes("png")
@@ -32,7 +32,7 @@ def render_page_png(raw: bytes, page_index: int, *, dpi: int = DEFAULT_DPI) -> b
 
 def renderer_available() -> bool:
     try:
-        import fitz  # noqa: F401  # type: ignore[import-not-found]
+        import pymupdf  # noqa: F401  # type: ignore[import-not-found]
     except ModuleNotFoundError:
         return False
     return True
