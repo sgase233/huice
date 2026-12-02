@@ -293,3 +293,59 @@ def test_a_scanned_pdf_points_the_user_to_image_upload(app, assistant):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "OCR_UNAVAILABLE"
     assert "图片" in response.json()["error"]["message"]
+
+
+def test_scanned_pdf_pages_are_ocr_ed_when_a_renderer_is_present(app, assistant, monkeypatch):
+    """有渲染组件 + 配了 OCR 时，扫描页逐页识别并标记来源为 OCR。"""
+
+    import io as _io
+    from pypdf import PdfWriter
+
+    from app.assistant import pdf_render
+    from app.integrations.ocr import OcrResult
+
+    monkeypatch.setattr(pdf_render, "render_page_png", lambda raw, index: b"\x89PNG")
+    app.state.ocr = type(
+        "C", (), {"recognize": lambda self, image: OcrResult(text="2026 年研发费用 120 万元")}
+    )()
+    client = _login(app, "assistant.pdf.ocr")
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    buffer = _io.BytesIO()
+    writer.write(buffer)
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("扫描件.pdf", buffer.getvalue(), "application/pdf")},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["kind"] == "pdf"
+    assert body["charCount"] == len("2026 年研发费用 120 万元")
+
+
+def test_scanned_pdf_without_renderer_explains_why(app, assistant):
+    """没有渲染组件时不假装识别：仍返回 422，并告诉你下一步怎么办。"""
+
+    import io as _io
+    from pypdf import PdfWriter
+
+    from app.integrations.ocr import OcrResult
+
+    app.state.ocr = type("C", (), {"recognize": lambda self, image: OcrResult(text="x")})()
+    client = _login(app, "assistant.pdf.norenderer")
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    buffer = _io.BytesIO()
+    writer.write(buffer)
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("扫描件.pdf", buffer.getvalue(), "application/pdf")},
+    )
+
+    assert response.status_code == 422
+    assert "图片" in response.json()["error"]["message"]

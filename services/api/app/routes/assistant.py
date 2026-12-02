@@ -225,8 +225,35 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             if not page_text.strip():
                 empty_pages += 1
             chunks.append(page_text)
-        text = "\n".join(chunks)
         page_count = len(reader.pages)
+        pages = [
+            {"page": index + 1, "text": chunk, "ocr": False}
+            for index, chunk in enumerate(chunks)
+        ]
+
+        # 扫描页（没有文本层）在「有渲染组件 + 配了 OCR」时逐页识别；两者缺一就保持空页，
+        # 由下面统一判断给出「另存为图片」的提示——不假装能读。
+        ocr_client = getattr(request.app.state, "ocr", None)
+        if empty_pages and ocr_client is not None:
+            from ..assistant.pdf_render import RendererUnavailable, render_page_png
+
+            for index, page_info in enumerate(pages):
+                if page_info["text"].strip():
+                    continue
+                try:
+                    png = render_page_png(raw, index)
+                except RendererUnavailable:
+                    warnings.append("服务器未安装 PDF 渲染组件，扫描页无法识别。")
+                    break
+                try:
+                    recognized = ocr_client.recognize(png)
+                except OcrError as error:
+                    warnings.append(f"第 {index + 1} 页识别失败（{error.kind}）。")
+                    continue
+                page_info["text"] = recognized.text
+                page_info["ocr"] = True
+
+        text = "\n".join(item["text"] for item in pages)
         kind = "pdf"
         if empty_pages:
             warnings.append(f"{empty_pages} 页没有文本层（扫描件需 OCR）。")
@@ -234,8 +261,8 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             raise ApiProblem(
                 422,
                 "OCR_UNAVAILABLE",
-                "这份 PDF 没有可复制的文字（可能是扫描件）。请把相关页面另存为图片上传，"
-                "或上传可直接复制文本的版本。",
+                "这份 PDF 没有可复制的文字（可能是扫描件），当前也未能识别。"
+                "请把相关页面另存为图片上传，或上传可直接复制文本的版本。",
             )
 
     file_id = _repository(request).save_file(
