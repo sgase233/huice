@@ -83,9 +83,10 @@ def test_restricted_mode_never_bypasses_a_documented_gate():
             error = response.json().get("error", {}) if response.content else {}
             assert error.get("code") != "DEMO_SESSION_REQUIRED", (method, path)
 
-    # 16 个现行操作 + 7 个 E1 操作 + 8 个 E2 发现/候选操作 + 3 个 E3 统计操作里，
-    # 只有 health 与 logout 两侧豁免。E2/E3 虽只在各自草案里，门禁同样不能漏。
-    assert checked == 21 + 9 + 3 + 1
+    # 16 个现行操作 + 7 个 E1 操作 + 8 个 E2 发现/候选操作 + 3 个 E3 统计操作
+    # + 5 个 E4 操作（4 个助手 + 1 个批量保存）里，只有 health 与 logout 两侧豁免。E2/E3/E4 虽只在各自草案里，
+    # 门禁同样不能漏。
+    assert checked == 21 + 9 + 3 + 1 + 5
 
 
 def test_the_exempt_endpoints_reach_their_handlers():

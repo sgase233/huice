@@ -510,6 +510,50 @@ class FakeRepository:
             facts = [*facts, fact]
         return self._store_enterprise(enterprise_id, name, period, facts)
 
+    def apply_facts_batch(
+        self, *, enterprise_id, facts, trace_id, idempotency_key, fingerprint
+    ) -> dict:
+        """批量原子写（替身）：一次性替换全部给定事实，返回与真实实现同形的 payload。"""
+
+        self.batch_calls = getattr(self, "batch_calls", [])
+        store = getattr(self, "batch_idempotent", {})
+        replay = store.get(str(idempotency_key))
+        if replay is not None:
+            if replay[0] != fingerprint:
+                raise ApiProblem(
+                    409,
+                    "IDEMPOTENCY_KEY_REUSED",
+                    "同一个幂等键已用于另一批内容，请换一个键重试。",
+                )
+            return replay[1]
+
+        name, period, existing = self.normalized[enterprise_id]
+        previous = {(item.key, item.period_start, item.period_end): item.value for item in existing}
+        merged = list(existing)
+        applied = []
+        for fact in facts:
+            merged = [fact if item.ref == fact.ref else item for item in merged]
+            if not any(item.ref == fact.ref for item in existing):
+                merged.append(fact)
+            applied.append(
+                {
+                    "key": fact.key,
+                    "period": {
+                        "startDate": fact.period_start.isoformat(),
+                        "endDate": fact.period_end.isoformat(),
+                    },
+                    "previousValue": previous.get((fact.key, fact.period_start, fact.period_end)),
+                }
+            )
+        enterprise = self._store_enterprise(enterprise_id, name, period, merged)
+        payload = {
+            "enterprise": enterprise.model_dump(by_alias=True, mode="json"),
+            "applied": applied,
+        }
+        self.batch_calls.append((enterprise_id, fingerprint))
+        self.batch_idempotent = {**store, str(idempotency_key): (fingerprint, payload)}
+        return payload
+
     def delete_fact(
         self,
         *,

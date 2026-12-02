@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import date
 from uuid import UUID
@@ -29,10 +31,13 @@ from ..schemas import (
     Enterprise,
     EnterpriseInput,
     EnterpriseSummaryList,
+    FactBatchRequest,
+    FactBatchResult,
     FactKey,
     FactUpdate,
 )
 from ..security import GatedRoute
+from .guards import require_idempotency_key
 
 router = APIRouter(tags=["public"], route_class=GatedRoute)
 
@@ -118,6 +123,99 @@ def _create_owner(
         return identity.user_id, None
     require_writable_demo(request, identity)
     return None, demo_quota_claim(request, identity)
+
+
+@router.patch(
+    "/enterprises/{enterpriseId}/facts",
+    response_model=FactBatchResult,
+    operation_id="applyFactBatch",
+    summary="API-10b",
+)
+def apply_facts_batch(
+    request: Request,
+    response: Response,
+    body: FactBatchRequest,
+    enterpriseId: UUID = Path(),
+) -> FactBatchResult:
+    """批量原子保存（草稿「一次确认整批保存」）：全部成功或全部不保存。
+
+    与单条 ``PATCH …/facts/{key}`` 的差别是**不带 If-Match**：草稿要覆盖提交时刻的最新值，
+    用版本校验正好会把「草稿打开期间画像被改过」的场景挡掉。幂等靠 ``Idempotency-Key``，
+    重复提交返回首次结果。任一字段不合法 → 422，且一个字节都不写。
+    """
+
+    identity = require_public_identity(request)
+    require_enterprise_access(request, identity, enterpriseId, write=True)
+    if identity.is_user:
+        require_csrf(request, identity)
+    else:
+        require_writable_demo(request)
+    idempotency_key = require_idempotency_key(request)
+    repository = request.app.state.repository
+
+    current = repository.get_enterprise(enterpriseId)
+    profile_period = (current.period.start_date, current.period.end_date)
+
+    errors: list[dict[str, str]] = []
+    facts = []
+    seen: set[tuple[str, date, date]] = set()
+    for index, item in enumerate(body.items):
+        try:
+            fact = normalize_fact_update(
+                key=item.key,
+                update=FactUpdate(
+                    value=item.value, unit=item.unit, period=item.period, source=item.source
+                ),
+                profile_period=profile_period,
+            )
+        except ApiProblem as problem:
+            for row in problem.details.get("fieldErrors") or [
+                {"field": "value", "message": problem.message}
+            ]:
+                errors.append({"field": f"items[{index}].{row['field']}", "message": row["message"]})
+            continue
+        if fact.ref in seen:
+            errors.append(
+                {"field": f"items[{index}].period", "message": "同一字段与期间只能出现一次。"}
+            )
+            continue
+        seen.add(fact.ref)
+        facts.append(fact)
+
+    if errors:
+        raise ApiProblem(
+            422,
+            "VALIDATION_ERROR",
+            "草稿里有不合法的项，整批未保存。",
+            {"fieldErrors": errors},
+        )
+
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            [
+                {
+                    "key": item.key,
+                    "value": item.value,
+                    "unit": item.unit,
+                    "start": item.period.start_date.isoformat(),
+                    "end": item.period.end_date.isoformat(),
+                }
+                for item in body.items
+            ],
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    payload = repository.apply_facts_batch(
+        enterprise_id=enterpriseId,
+        facts=facts,
+        trace_id=trace_id_of(request),
+        idempotency_key=idempotency_key,
+        fingerprint=fingerprint,
+    )
+    response.headers["ETag"] = f"\"{payload['enterprise']['factVersion']}\""
+    return FactBatchResult.model_validate(payload)
 
 
 @router.get(

@@ -1,0 +1,148 @@
+"""华为云 OCR 客户端：签名、结果解析与失败映射（不联网）。
+
+传输层用假实现：真实调用要等北京四的四项配置，这里只保证「请求长得对、失败分得清」。
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.integrations.ocr import (
+    OcrClient,
+    OcrError,
+    build_ocr_client,
+    sign_request,
+)
+
+FIXED_NOW = datetime.datetime(2026, 12, 2, 8, 0, 0, tzinfo=datetime.timezone.utc)
+
+
+def _client(transport) -> OcrClient:
+    return OcrClient(
+        endpoint="ocr.cn-north-4.myhuaweicloud.com",
+        project_id="0123456789abcdef0123456789abcdef",
+        ak="AK-DEMO",
+        sk="SK-DEMO",
+        transport=transport,
+        now=lambda: FIXED_NOW,
+    )
+
+
+def test_signature_is_deterministic_and_field_sensitive():
+    headers = sign_request(
+        ak="AK",
+        sk="SK",
+        method="POST",
+        host="ocr.cn-north-4.myhuaweicloud.com",
+        uri="/v2/p/ocr/web-image",
+        body=b'{"image":"AAAA"}',
+        content_type="application/json",
+        timestamp="20261202T080000Z",
+    )
+
+    assert headers["X-Sdk-Date"] == "20261202T080000Z"
+    assert headers["Authorization"].startswith(
+        "SDK-HMAC-SHA256 Access=AK, SignedHeaders=content-type;host;x-sdk-date, Signature="
+    )
+    signature = headers["Authorization"].rsplit("Signature=", 1)[1]
+    assert len(signature) == 64 and signature == signature.lower()
+
+    changed = sign_request(
+        ak="AK",
+        sk="SK",
+        method="POST",
+        host="ocr.cn-north-4.myhuaweicloud.com",
+        uri="/v2/p/ocr/web-image",
+        body=b'{"image":"BBBB"}',  # 只改请求体
+        content_type="application/json",
+        timestamp="20261202T080000Z",
+    )
+    assert changed["Authorization"] != headers["Authorization"]
+
+
+def test_a_successful_call_returns_text_and_confidences():
+    seen: dict = {}
+
+    def transport(url, body, headers, timeout):
+        seen["url"] = url
+        seen["payload"] = json.loads(body)
+        seen["headers"] = headers
+        return 200, json.dumps(
+            {
+                "result": {
+                    "text": "深圳市某某科技有限公司",
+                    "words_block_list": [{"words": "深圳市", "confidence": 0.98}],
+                }
+            }
+        ).encode()
+
+    result = _client(transport).recognize(b"\x89PNG")
+
+    assert result.text == "深圳市某某科技有限公司"
+    assert result.confidences == (0.98,)
+    assert seen["url"] == (
+        "https://ocr.cn-north-4.myhuaweicloud.com/v2/0123456789abcdef0123456789abcdef/ocr/web-image"
+    )
+    assert "image" in seen["payload"]  # base64 已编码
+    assert seen["headers"]["Authorization"].startswith("SDK-HMAC-SHA256")
+
+
+@pytest.mark.parametrize(
+    ("status", "raw", "kind"),
+    [
+        (429, b"{}", "rate_limited"),
+        (401, b"{}", "rejected"),
+        (503, b"{}", "unavailable"),
+        (200, b"not-json", "invalid_output"),
+        (200, b'{"result":{"text":""}}', "no_text"),
+    ],
+)
+def test_failures_map_to_distinct_kinds(status, raw, kind):
+    client = _client(lambda *args: (status, raw))
+
+    with pytest.raises(OcrError) as caught:
+        client.recognize(b"\x89PNG")
+
+    assert caught.value.kind == kind
+
+
+def test_a_transport_exception_becomes_a_timeout_kind():
+    def transport(*args):
+        raise OSError("boom")
+
+    with pytest.raises(OcrError) as caught:
+        _client(transport).recognize(b"\x89PNG")
+
+    assert caught.value.kind == "timeout"
+
+
+def test_an_empty_image_never_calls_the_transport():
+    def transport(*args):  # pragma: no cover - 不应被调用
+        raise AssertionError("不应发起调用")
+
+    with pytest.raises(OcrError) as caught:
+        _client(transport).recognize(b"")
+
+    assert caught.value.kind == "empty"
+
+
+def test_the_client_is_only_built_when_all_four_values_exist():
+    complete = SimpleNamespace(
+        ocr_endpoint="ocr.cn-north-4.myhuaweicloud.com",
+        ocr_project_id="p",
+        ocr_ak="ak",
+        ocr_sk="sk",
+    )
+    partial = SimpleNamespace(
+        ocr_endpoint="ocr.cn-north-4.myhuaweicloud.com",
+        ocr_project_id="p",
+        ocr_ak="",
+        ocr_sk="",
+    )
+
+    assert build_ocr_client(complete) is not None
+    assert build_ocr_client(partial) is None

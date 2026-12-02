@@ -20,6 +20,8 @@ dependencies = [
     "python-multipart==0.0.32",
     "psycopg[binary,pool]==3.3.6",
     "pypdf==6.21.2",
+    # 扫描版 PDF 需要把页面渲染成图片再走 OCR；纯 wheel，缺它时只影响扫描件。
+    "pymupdf>=1.24,<2",
     "python-dotenv==1.2.4",
     "esdk-obs-python==3.26.6",
     "redis==8.1.0",
