@@ -1651,3 +1651,40 @@ def test_failed_adoption_rolls_back_the_candidate_rotation(
     )
     # 轮换（把旧候选置 expired）虽然执行过，但随接管失败一起回滚了
     assert after == before
+
+
+def test_a_manual_run_rides_out_a_short_lock_hold(db, discovery, database_url_schema):
+    """恢复操作短暂持锁时，手动受理要能等到锁释放后正常跑，而不是被判 lock_lost。"""
+
+    import time
+    from datetime import datetime, timezone
+    from threading import Thread
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+
+    def hold_briefly() -> None:
+        with psycopg.connect(database_url_schema, autocommit=True) as holder:
+            holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+            time.sleep(0.3)
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    holder = Thread(target=hold_briefly)
+    holder.start()
+    time.sleep(0.05)  # 确保对方已经持锁
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+    holder.join()
+
+    assert outcome.ran is True, outcome.detail
+    row = query_one(
+        database_url_schema,
+        "SELECT status FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row[0] in {"succeeded", "partial_failed", "failed"}

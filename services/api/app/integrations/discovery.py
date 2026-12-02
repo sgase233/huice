@@ -380,34 +380,55 @@ class DiscoveryRepository:
                 (reason, finished_at, run_id),
             )
 
-    #: 崩溃的 running 行至少「安静」这么久才回收：给刚启动的一轮留出余地，
-    #: 避免把「runner 刚插完行、还没开始干活」误判成崩溃。
+    #: 崩溃的 running 行至少「安静」这么久才进入回收候选：给刚启动的一轮留余地。
     CRASHED_RUN_MIN_AGE_SECONDS = 60
 
     def recover_crashed_running(self, *, now: datetime) -> int:
         """把「进程已死、行还停在 running」的记录收成终态（failed/lock_lost）。
 
-        判据是**运行锁有没有人持有**，但这里**只读探测、不去抢锁**：抢锁会和刚受理的子进程
-        撞车——查询先拿到锁的那一瞬间，子进程会以为有别的运行在跑，把自己的 queued 行收成
-        lock_lost（M2 在 #87 复审 P1）。所以：
+        分三步，关键是**检查与更新在同一把锁内完成**：
 
-        1. 用 ``pg_locks`` 判断锁是否被持有；被持有 → 有进程在跑，一个字节都不改；
-        2. 没被持有 → 只回收**已安静超过 60 秒**的 running 行，给刚启动的一轮留余地；
-        3. 数据库不可用 → 静默跳过，下次读取再试。
+        1. **无锁预检**：锁被持有 → 有进程在跑，直接返回，一个字节都不改；
+        2. **无锁预查**：没有「安静超过 60 秒」的 running 行 → 什么都不做，**不碰锁**
+           （绝大多数轮询走这条，不会与定时器/手工运行抢锁）；
+        3. **持锁复核并更新**：真的去 `pg_try_advisory_lock` 同一把运行锁，抢到才更新，
+           更新完立刻解锁。这消除了「检查到更新之间 runner 恰好接管」的窗口——上一版
+           只读探测留下的正是这个窗口（M2 在 #87 复审 P1）。
+
+        与 runner 的配合：runner 对**手动受理**带值重试（``_take_lock_with_retry``），
+        恢复操作这几十毫秒的持锁不会让刚受理的任务被判成 lock_lost。
         """
 
         if self.discovery_lock_held():
             return 0
-        cutoff_seconds = self.CRASHED_RUN_MIN_AGE_SECONDS
+
+        cutoff = now - timedelta(seconds=self.CRASHED_RUN_MIN_AGE_SECONDS)
         try:
             with self._db.connection() as conn, conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE discovery_run SET status = 'failed', "
-                    "terminal_reason = 'lock_lost', finished_at = %s "
-                    "WHERE status = 'running' AND started_at < %s - make_interval(secs => %s)",
-                    (now, now, cutoff_seconds),
+                    "SELECT count(*) FROM discovery_run "
+                    "WHERE status = 'running' AND started_at < %s",
+                    (cutoff,),
                 )
-                return cur.rowcount
+                if cur.fetchone()[0] == 0:
+                    return 0
+
+            with self._db.dedicated_connection() as conn:
+                taken = conn.execute(
+                    "SELECT pg_try_advisory_lock(hashtext('huice.discovery'))"
+                ).fetchone()[0]
+                if not taken:
+                    return 0
+                try:
+                    cursor = conn.execute(
+                        "UPDATE discovery_run SET status = 'failed', "
+                        "terminal_reason = 'lock_lost', finished_at = %s "
+                        "WHERE status = 'running'",
+                        (now,),
+                    )
+                    return cursor.rowcount
+                finally:
+                    conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
         except OperationalError:
             return 0
 

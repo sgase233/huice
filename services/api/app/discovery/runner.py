@@ -180,9 +180,14 @@ class DiscoveryRunner:
 
         try:
             with self._db.dedicated_connection() as conn:
-                if not self._take_lock(conn):
+                taken = self._take_lock(conn)
+                if not taken and run_id is not None:
+                    # 手动受理可能正好撞上「读取运行列表时的恢复操作」那几十毫秒的持锁：
+                    # 有界重试，避免一次刷新把刚受理的任务判成 lock_lost（#87 复审 P1）。
+                    taken = self._take_lock_with_retry(conn)
+                if not taken:
                     if run_id is not None:
-                        # 定时器抢先拿到了锁：把受理时那行收成「已跳过」，别让它永远挂在 queued。
+                        # 确实有另一轮在跑：把受理时那行收成「已跳过」。
                         self._repository.mark_run_skipped(
                             run_id=run_id, reason="lock_lost", finished_at=now
                         )
@@ -223,6 +228,17 @@ class DiscoveryRunner:
             return DiscoveryOutcome(ran=False, reason="lock_lost", detail="数据库连接不可用。")
 
     # ------------------------------------------------------------------ 锁
+
+    #: 手动受理拿锁的有界重试：恢复操作的临界区只有几十毫秒，20 × 50ms 足够错开。
+    LOCK_RETRY_ATTEMPTS = 20
+    LOCK_RETRY_DELAY_SECONDS = 0.05
+
+    def _take_lock_with_retry(self, conn: Connection) -> bool:
+        for _ in range(self.LOCK_RETRY_ATTEMPTS):
+            time.sleep(self.LOCK_RETRY_DELAY_SECONDS)
+            if self._take_lock(conn):
+                return True
+        return False
 
     def _take_lock(self, conn: Connection) -> bool:
         return bool(conn.execute(LOCK_SQL).fetchone()[0])
