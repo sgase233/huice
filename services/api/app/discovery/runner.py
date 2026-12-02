@@ -181,9 +181,10 @@ class DiscoveryRunner:
         try:
             with self._db.dedicated_connection() as conn:
                 taken = self._take_lock(conn)
-                if not taken and run_id is not None:
-                    # 手动受理可能正好撞上「读取运行列表时的恢复操作」那几十毫秒的持锁：
-                    # 有界重试，避免一次刷新把刚受理的任务判成 lock_lost（#87 复审 P1）。
+                if not taken:
+                    # 读取运行列表时的「恢复」会短暂持有同一把锁（几十毫秒）。三种触发方式
+                    # 都可能撞上它：timer、CLI、手动受理。统一做有界重试，避免一次刷新
+                    # 白跳一轮定时运行，也避免手动任务被判成 lock_lost（#87 复审 P2）。
                     taken = self._take_lock_with_retry(conn)
                 if not taken:
                     if run_id is not None:
@@ -229,7 +230,8 @@ class DiscoveryRunner:
 
     # ------------------------------------------------------------------ 锁
 
-    #: 手动受理拿锁的有界重试：恢复操作的临界区只有几十毫秒，20 × 50ms 足够错开。
+    #: 拿锁的有界重试：恢复操作的临界区只有几十毫秒，20 × 50ms 足够错开；
+    #: 真有一轮在跑时重试会耗尽，仍然不叠跑。
     LOCK_RETRY_ATTEMPTS = 20
     LOCK_RETRY_DELAY_SECONDS = 0.05
 

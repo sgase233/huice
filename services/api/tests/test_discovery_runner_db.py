@@ -1688,3 +1688,104 @@ def test_a_manual_run_rides_out_a_short_lock_hold(db, discovery, database_url_sc
         (run_id,),
     )
     assert row[0] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_timer_and_cli_also_ride_out_a_short_recovery_hold(db, discovery, database_url_schema):
+    """恢复操作短暂持锁时，timer 与 CLI 也不该白跳一轮（#87 复审 P2）。"""
+
+    import time
+    from threading import Thread
+
+    for trigger in ("timer", "cli"):
+        configure(discovery)
+
+        def hold_briefly() -> None:
+            with psycopg.connect(database_url_schema, autocommit=True) as holder:
+                holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+                time.sleep(0.3)
+                holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+        holder = Thread(target=hold_briefly)
+        holder.start()
+        time.sleep(0.05)
+
+        outcome = make_runner(
+            db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+        ).run(trigger=trigger, force=True)
+        holder.join()
+
+        assert outcome.ran is True, f"{trigger}: {outcome.detail}"
+
+
+def test_a_long_hold_still_prevents_overlapping_runs(db, discovery, database_url_schema):
+    """真的有一轮在跑（长时间持锁）时，重试耗尽后仍然跳过，不叠跑。"""
+
+    import time
+    from threading import Thread
+
+    configure(discovery)
+
+    def hold_long() -> None:
+        with psycopg.connect(database_url_schema, autocommit=True) as holder:
+            holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+            time.sleep(1.5)  # 超过 20 × 50ms 的重试预算
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    holder = Thread(target=hold_long)
+    holder.start()
+    time.sleep(0.05)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="timer", force=True)
+    holder.join()
+
+    assert outcome.ran is False
+    assert outcome.reason == "locked"
+
+
+def test_recovery_leaves_a_live_run_alone_while_it_holds_the_lock(
+    db, discovery, database_url_schema
+):
+    """受控交错：正在运行的一轮持锁期间调用恢复，不得把它的行标成失败（#87 复审 P2）。"""
+
+    import time
+    from datetime import datetime, timedelta, timezone
+    from threading import Thread
+
+    configure(discovery)
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=5)
+    )
+
+    class SlowFetcher:
+        """让这一轮跑得久一点，好在这段时间里调用恢复。"""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def fetch(self, url):
+            time.sleep(0.4)
+            return self._inner.fetch(url)
+
+    runner = make_runner(
+        db,
+        discovery,
+        SlowFetcher(FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})),
+    )
+    thread = Thread(target=lambda: runner.run(trigger="api", force=True, run_id=run_id))
+    thread.start()
+    time.sleep(0.15)  # 等它拿到锁、把行改成 running
+
+    recovered = discovery.recover_crashed_running(now=datetime.now(timezone.utc))
+    thread.join()
+
+    assert recovered == 0, "运行锁被持有期间，恢复不得改动任何行"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert not (row[0] == "failed" and row[1] == "lock_lost"), "正常运行被误标成 lock_lost"
