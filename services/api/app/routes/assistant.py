@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request, Response, UploadFile
 from ..assistant.service import ConversationMessage, build_reply, wants_summary
 from ..domain.fact_labels import label_of
 from ..errors import ApiProblem
+from ..integrations.ocr import OcrError
 from ..identity import require_csrf, require_public_identity
 from ..schemas import (
     AssistantFileInfo,
@@ -163,13 +164,29 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
     warnings: list[str] = []
 
     if suffix in IMAGE_SUFFIXES:
-        raise ApiProblem(
-            422,
-            "OCR_UNAVAILABLE",
-            "当前未启用图片识别，请把图片里的文字贴进对话，或上传 TXT / PDF。",
-        )
-
-    if suffix == "txt":
+        client = getattr(request.app.state, "ocr", None)
+        if client is None:
+            raise ApiProblem(
+                422,
+                "OCR_UNAVAILABLE",
+                "当前未启用图片识别，请把图片里的文字贴进对话，或上传 TXT / PDF。",
+            )
+        if len(raw) * 4 // 3 > 10 * 1024 * 1024:
+            raise ApiProblem(422, "VALIDATION_ERROR", "图片过大（编码后超过 10 MB）。")
+        try:
+            result = client.recognize(raw)
+        except OcrError as error:
+            if error.kind == "no_text":
+                raise ApiProblem(
+                    422, "OCR_NO_TEXT", "这张图里没有识别到文字，请换一张更清晰的图片。"
+                ) from None
+            raise ApiProblem(
+                503, "DEPENDENCY_UNAVAILABLE", "图片识别服务暂时不可用，请稍后重试。"
+            ) from None
+        text = result.text
+        page_count = 1
+        kind = "image"
+    elif suffix == "txt":
         if len(raw) > MAX_TEXT_BYTES:
             raise ApiProblem(422, "VALIDATION_ERROR", "TXT 文件不能超过 2 MB。")
         try:
@@ -203,7 +220,8 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             raise ApiProblem(
                 422,
                 "OCR_UNAVAILABLE",
-                "这份 PDF 没有可复制的文字（可能是扫描件），请上传可直接复制文本的版本。",
+                "这份 PDF 没有可复制的文字（可能是扫描件）。请把相关页面另存为图片上传，"
+                "或上传可直接复制文本的版本。",
             )
 
     file_id = _repository(request).save_file(

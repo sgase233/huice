@@ -25,6 +25,7 @@ from .integrations.accounts import AccountsRepository
 from .integrations.cache import build_cache
 from .discovery.trigger import spawn_forced_run
 from .integrations.assistant import AssistantRepository
+from .integrations.ocr import build_ocr_client
 from .integrations.discovery import DiscoveryRepository
 from .integrations.llm import build_llm_client
 from .integrations.obs import build_object_store
@@ -182,6 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.discovery = discovery_repository
     # 惠说惠做：会话与上传文本的存取（一账号一会话）。
     app.state.assistant = AssistantRepository(database)
+    # OCR 四项缺任一即为 None（未启用）；上传图片时按「未配置」明确报错。
+    app.state.ocr = build_ocr_client(resolved)
     # 「立即抓取」由这里拉起子进程；测试用假启动器替换，不会真的跑抓取。
     app.state.discovery_launcher = spawn_forced_run
     app.state.accounts = accounts

@@ -213,3 +213,82 @@ def test_a_message_must_carry_text_or_files(app, assistant):
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+class StubOcr:
+    def __init__(self, *, text="", kind=None):
+        self.text = text
+        self.kind = kind
+
+    def recognize(self, image):
+        from app.integrations.ocr import OcrError, OcrResult
+
+        if self.kind is not None:
+            raise OcrError(self.kind)
+        return OcrResult(text=self.text)
+
+
+def test_an_image_is_recognised_when_ocr_is_configured(app, assistant):
+    from app.integrations.ocr import OcrResult
+
+    app.state.ocr = type("C", (), {"recognize": lambda self, image: OcrResult(text="深圳市某某科技有限公司")})()
+    client = _login(app, "assistant.image.ok")
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("营业执照.png", b"\x89PNG\r\n", "image/png")},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["kind"] == "image"
+    assert body["charCount"] == len("深圳市某某科技有限公司")
+
+
+def test_an_image_without_recognisable_text_is_a_clear_422(app, assistant):
+    app.state.ocr = StubOcr(kind="no_text")
+    client = _login(app, "assistant.image.empty")
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("空白.png", b"\x89PNG\r\n", "image/png")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OCR_NO_TEXT"
+
+
+def test_an_ocr_outage_is_a_503_not_a_fake_result(app, assistant):
+    app.state.ocr = StubOcr(kind="unavailable")
+    client = _login(app, "assistant.image.down")
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("扫描件.png", b"\x89PNG\r\n", "image/png")},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+
+
+def test_a_scanned_pdf_points_the_user_to_image_upload(app, assistant):
+    """本机没有 PDF 渲染器：扫描版 PDF 不假装能 OCR，而是明确让用户改传图片。"""
+
+    client = _login(app, "assistant.pdf.scanned")
+    # 最小可解析的空页 PDF（无文本层）——用 pypdf 生成，避免塞二进制样本
+    from pypdf import PdfWriter
+    import io as _io
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    buffer = _io.BytesIO()
+    writer.write(buffer)
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("扫描件.pdf", buffer.getvalue(), "application/pdf")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OCR_UNAVAILABLE"
+    assert "图片" in response.json()["error"]["message"]
