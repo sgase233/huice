@@ -195,6 +195,45 @@ class DiscoveryRunner:
                     return DiscoveryOutcome(
                         ran=False, reason="locked", detail="另一个发现运行正在进行，本轮跳过。"
                     )
+
+                # 拿到锁后**重新读一遍配置**：等锁这段时间里，上一轮可能刚跑完并把
+                # next_run_at 推到下一个周期。若沿用拿锁前读到的旧配置，两个同时到期的
+                # timer 会一前一后各跑一轮，第二轮还会把第一轮刚产生的候选轮换过期
+                # （M2 在 #87 复审 P1）。force（含手动受理）不受此限。
+                if not force:
+                    fresh = self._repository.get_settings()
+                    if not fresh["enabled"]:
+                        if run_id is not None:
+                            self._repository.mark_run_skipped(
+                                run_id=run_id,
+                                reason="never_started",
+                                finished_at=self._now(),
+                            )
+                        return DiscoveryOutcome(
+                            ran=False, reason="disabled", detail="后台未启用自动发现。"
+                        )
+                    fresh_next = fresh["next_run_at"]
+                    now = self._now()
+                    if fresh_next is not None and now < fresh_next:
+                        if run_id is not None:
+                            self._repository.mark_run_skipped(
+                                run_id=run_id, reason="never_started", finished_at=now
+                            )
+                        return DiscoveryOutcome(
+                            ran=False,
+                            reason="not_due",
+                            detail=(
+                                "等锁期间上一轮已结束并把下一次计划时间推进到 "
+                                f"{fresh_next.isoformat()}，本轮不再重复执行。"
+                            ),
+                        )
+                    settings = fresh
+                    late_by = (
+                        int((now - fresh_next).total_seconds())
+                        if fresh_next is not None and now > fresh_next
+                        else None
+                    )
+
                 try:
                     return self._run_locked(
                         conn,

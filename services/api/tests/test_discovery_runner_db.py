@@ -1789,3 +1789,60 @@ def test_recovery_leaves_a_live_run_alone_while_it_holds_the_lock(
         (run_id,),
     )
     assert not (row[0] == "failed" and row[1] == "lock_lost"), "正常运行被误标成 lock_lost"
+
+
+def test_two_due_timers_do_not_run_twice(db, discovery, database_url_schema):
+    """两个同时到期的定时任务：只有一个真正运行，另一个等到锁后重读配置、判为未到期。
+
+    用 barrier 卡住两个线程「拿锁前读配置」这一步，保证交错是确定的，不依赖 sleep。
+    """
+
+    from threading import Barrier, Lock, Thread
+
+    configure(discovery)
+
+    barrier = Barrier(2, timeout=10)
+    counter = Lock()
+    state = {"calls": 0}
+    original_get_settings = discovery.get_settings
+
+    def gated_get_settings():
+        snapshot = original_get_settings()
+        with counter:
+            state["calls"] += 1
+            gate = state["calls"] <= 2  # 只卡住两个线程的「拿锁前」那一次
+        if gate:
+            barrier.wait()
+        return snapshot
+
+    discovery.get_settings = gated_get_settings
+    results: list = []
+
+    def go() -> None:
+        results.append(
+            make_runner(
+                db,
+                discovery,
+                FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE}),
+            ).run(trigger="timer")
+        )
+
+    threads = [Thread(target=go), Thread(target=go)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert len(results) == 2
+    ran = [outcome for outcome in results if outcome.ran]
+    assert len(ran) == 1, [outcome.reason for outcome in results]
+    skipped = [outcome for outcome in results if not outcome.ran]
+    assert skipped[0].reason == "not_due"
+
+    # 只写了一行运行记录；第一轮产生的候选没有被第二轮轮换过期
+    assert query_one(database_url_schema, "SELECT count(*) FROM discovery_run")[0] == 1
+    statuses = [row[0] for row in query_all(
+        database_url_schema, "SELECT status FROM policy_candidate"
+    )]
+    assert statuses, "第一轮应当产生候选"
+    assert "expired" not in statuses
