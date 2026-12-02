@@ -333,6 +333,109 @@ class EnterpriseInput(WireModel):
     facts: list[FactInput] = Field(min_length=2)
 
 
+# ------------------------------------------------------ 惠说惠做（#49 / E5）
+
+
+AssistantKind = Literal["clarification", "reply", "profile_draft"]
+
+
+class AssistantEvidence(WireModel):
+    """一条建议值的依据：来自对话或上传的文件，原句必须能在来源里逐字找到。"""
+
+    message_id: NonEmptyStr | None = None
+    file_id: UUID | None = None
+    page: int | None = Field(default=None, ge=1)
+    quote: NonEmptyStr
+
+
+class AssistantItem(WireModel):
+    """草稿里的一项：字段、建议值、期间、原值与原句。"""
+
+    key: FactKey
+    #: 中文字段名由后端给（前端不再自建字典，见 #88 复审结论）。
+    label: str
+    value: FactValue
+    unit: FactUnit
+    unit_label: str
+    period: Period
+    #: 生成草稿时画像里的原值；只是快照，不作批量保存的版本校验依据。
+    current_value: FactValue = None
+    evidence: list[AssistantEvidence] = Field(min_length=1)
+
+
+class AssistantUsage(WireModel):
+    mode: Literal["fixture", "deepseek", "rule"]
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class AssistantReply(WireModel):
+    """一轮对话的结果：只追问 / 只回执 / 出草稿。"""
+
+    kind: AssistantKind
+    text: str
+    questions: list[str] = Field(default_factory=list)
+    items: list[AssistantItem] = Field(default_factory=list)
+    #: 上下文装不下时置真，并在 text 里提示可能遗漏。
+    truncated: bool = False
+    usage: AssistantUsage | None = None
+
+
+class AssistantSendRequest(WireModel):
+    client_message_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    text: Annotated[str, StringConstraints(max_length=2000)] | None = None
+    file_ids: list[UUID] = Field(default_factory=list, max_length=5)
+
+
+class AssistantAttachment(WireModel):
+    file_id: UUID
+    name: str
+
+
+class AssistantSessionMessage(WireModel):
+    id: str
+    role: Literal["user", "assistant"]
+    text: str
+    created_at: AwareDatetime
+    attachments: list[AssistantAttachment] = Field(default_factory=list)
+
+
+class AssistantSession(WireModel):
+    messages: list[AssistantSessionMessage]
+
+
+class AssistantFileInfo(WireModel):
+    file_id: UUID
+    name: str
+    kind: Literal["text", "pdf", "image"]
+    page_count: int
+    char_count: int
+    warnings: list[str] = Field(default_factory=list)
+
+
+class FactBatchItem(WireModel):
+    key: FactKey
+    value: FactValue
+    unit: FactUnit
+    period: Period
+    source: FactSource
+
+
+class FactBatchRequest(WireModel):
+    items: list[FactBatchItem] = Field(min_length=1, max_length=20)
+
+
+class FactBatchApplied(WireModel):
+    key: FactKey
+    period: Period
+    previous_value: FactValue = None
+
+
+class FactBatchResult(WireModel):
+    enterprise: Enterprise
+    applied: list[FactBatchApplied]
+
+
 class Enterprise(WireModel):
     id: UUID
     name_synthetic: str = Field(min_length=1, max_length=100)
