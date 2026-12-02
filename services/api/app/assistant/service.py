@@ -1,0 +1,261 @@
+"""把一段会话整理成「追问 / 回执 / 草稿」。
+
+# 规则优先
+
+第一阶段不依赖模型：金额、期间、字段名都能用句式可靠地定位，先出结果；模型进来之后
+只替换「从自由文本里挑字段」这一层，三态与引用结构不变（Phase 5 的验收就是拿同一批
+样例比较 fixture 与 deepseek 的 `kind` 与 `items` 结构一致）。
+
+# 引文逐字
+
+每条建议值的 `quote` 都是用户原话里**逐字出现**的句子，`messageId` 指向那条消息；
+保存草稿时前端不再回传引文，服务端也不需要——它只是让人能点开核对。
+
+# 三态怎么选
+
+- 有金额但缺期间 → ``clarification``（先问年度，不猜）；
+- 有完整信息、但用户还没发 ``@惠说惠做`` → ``reply``（回执，不出草稿）；
+- ``@惠说惠做`` 且信息完整 → ``profile_draft``；
+- 会话里什么都没读到 → ``reply``（引导），不发空草稿。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from ..domain.fact_labels import label_of, unit_label_of
+from ..domain.industry_codes import search as search_industry
+from ..schemas import AssistantEvidence, AssistantItem, AssistantReply, Period
+
+#: 触发整理：消息以 @ 提及时（去掉首尾空白后）。
+SUMMARIZE_MENTION = "@惠说惠做"
+
+#: 「12 万元」「3 亿元」这类金额；单位只收这三种，其余交给追问。
+_AMOUNT = re.compile(r"(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>亿元|万元|元)")
+_YEAR = re.compile(r"(?P<year>20\d{2})\s*年?")
+_SENTENCE_SPLIT = re.compile("[。；;\n]")
+
+#: 字段关键词 → FactKey。顺序有意义：「研发费用占营业收入比例」要先于「研发费用」。
+_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("rdExpenseRevenueRatio", ("研发费用占营业收入", "研发费用占比", "研发投入占比")),
+    ("rdExpenseIncrease", ("研发费用增长", "研发投入增长")),
+    ("rdExpense", ("研发费用", "研发投入")),
+    ("revenue", ("营业收入", "销售收入", "营收")),
+    ("taxableIncome", ("应纳税所得额",)),
+    ("equityFinancing", ("股权融资", "融资额")),
+    ("employeeCountEnd", ("员工人数", "职工人数", "从业人数", "期末员工")),
+    ("assetsEnd", ("资产总额", "总资产")),
+)
+
+#: 单位换算：统一成「元」，保留两位小数（与画像里的十进制字符串一致）。
+_UNIT_FACTOR = {"元": Decimal(1), "万元": Decimal(10_000), "亿元": Decimal(100_000_000)}
+
+#: 行业描述的分句：只在这类句式里找行业，避免把「研发费用」里的词误判成行业。
+_INDUSTRY_HINT = re.compile(r"(?:我们|本企业|公司)?(?:是|做|从事|属于).{0,20}")
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """从用户原话里读到的一条候选事实。"""
+
+    key: str
+    value: str
+    quote: str
+    message_id: str
+    year: int | None = None
+
+    @property
+    def period(self) -> Period | None:
+        if self.year is None:
+            return None
+        return Period(start_date=date(self.year, 1, 1), end_date=date(self.year, 12, 31))
+
+
+@dataclass(slots=True)
+class ConversationMessage:
+    """整理时用到的会话消息（只需要用户侧）。"""
+
+    id: str
+    text: str
+
+
+@dataclass(slots=True)
+class Analysis:
+    candidates: list[Candidate] = field(default_factory=list)
+    missing_period: Candidate | None = None
+    year: int | None = None
+
+    @property
+    def complete(self) -> list[Candidate]:
+        return [item for item in self.candidates if item.period is not None]
+
+
+def wants_summary(text: str) -> bool:
+    return text.strip().startswith(SUMMARIZE_MENTION)
+
+
+def _money(raw: str, unit: str) -> str | None:
+    try:
+        amount = Decimal(raw) * _UNIT_FACTOR[unit]
+    except (InvalidOperation, KeyError):
+        return None
+    return str(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _split(text: str) -> list[str]:
+    return [part.strip() for part in _SENTENCE_SPLIT.split(text) if part.strip()]
+
+
+def _industry_candidate(text: str, message_id: str) -> Candidate | None:
+    """行业描述 → 代码。只有**唯一命中**才给建议，含糊就交给追问。"""
+
+    if not _INDUSTRY_HINT.search(text):
+        return None
+    hits = search_industry(text, limit=2)
+    if len(hits) != 1:
+        return None
+    major = hits[0]
+    return Candidate(
+        key="industry",
+        value=major.composite_code,
+        quote=text,
+        message_id=message_id,
+    )
+
+
+def _key_for(segment: str) -> str | None:
+    """在一段文字里找字段关键词；关键词表按「长词优先」排序，先命中先用。"""
+
+    for key, keywords in _KEYWORD_RULES:
+        if any(word in segment for word in keywords):
+            return key
+    return None
+
+
+def analyse(messages: list[ConversationMessage]) -> Analysis:
+    """从**整个会话**的用户消息里抽候选；期间用最后提到的年份补齐（用户补充年度）。"""
+
+    analysis = Analysis()
+    for message in messages:
+        for sentence in _split(message.text):
+            year_match = _YEAR.search(sentence)
+            year = int(year_match.group("year")) if year_match else None
+            if year is not None:
+                analysis.year = year
+            # 一句话里可能有多个金额（「研发费用 12 万元，营业收入 300 万元」）：
+            # 逐个金额就近匹配字段名——取金额前面那一小段，谁离得近算谁的。
+            for amount_match in _AMOUNT.finditer(sentence):
+                value = _money(amount_match.group("num"), amount_match.group("unit"))
+                if value is None:
+                    continue
+                prefix = sentence[: amount_match.start()][-12:]
+                key = _key_for(prefix) or _key_for(sentence)
+                if key is None:
+                    continue
+                analysis.candidates.append(
+                    Candidate(
+                        key=key,
+                        value=value,
+                        quote=sentence,
+                        message_id=message.id,
+                        year=year,
+                    )
+                )
+            industry = _industry_candidate(sentence, message.id)
+            if industry is not None:
+                analysis.candidates.append(industry)
+
+    # 用户补了年度但金额那句没带年份：用会话里最后的年份补齐，并回填到该候选。
+    if analysis.year is not None:
+        analysis.candidates = [
+            Candidate(
+                key=item.key,
+                value=item.value,
+                quote=item.quote,
+                message_id=item.message_id,
+                year=item.year or analysis.year,
+            )
+            for item in analysis.candidates
+        ]
+
+    for item in analysis.candidates:
+        if item.period is None:
+            analysis.missing_period = item
+            break
+    return analysis
+
+
+def _item(candidate: Candidate, current_value: object) -> AssistantItem:
+    period = candidate.period or Period(
+        start_date=date(candidate.year, 1, 1), end_date=date(candidate.year, 12, 31)
+    )
+    unit = "code" if candidate.key == "industry" else "CNY"
+    return AssistantItem(
+        key=candidate.key,  # type: ignore[arg-type]
+        label=label_of(candidate.key),
+        value=candidate.value,
+        unit=unit,  # type: ignore[arg-type]
+        unit_label=unit_label_of(unit),
+        period=period,
+        current_value=current_value,  # type: ignore[arg-type]
+        evidence=[
+            AssistantEvidence(message_id=candidate.message_id, quote=candidate.quote)
+        ],
+    )
+
+
+def build_reply(
+    *,
+    text: str,
+    messages: list[ConversationMessage],
+    current_values: dict[tuple[str, str], object],
+) -> AssistantReply:
+    """一轮对话的结论。``current_values`` 是画像里同 (key, 期间) 的现成值，用于「原值」。"""
+
+    summarising = wants_summary(text)
+    analysis = analyse(messages)
+
+    if analysis.missing_period is not None:
+        key = analysis.missing_period.key
+        name = label_of(key)
+        return AssistantReply(
+            kind="clarification",
+            text=f"这笔{name}属于哪个年度？请回复“{analysis.year or 2026}年”。",
+            questions=[f"{name}属于哪个年度？"],
+        )
+
+    complete = analysis.complete
+    if summarising:
+        if not complete:
+            return AssistantReply(
+                kind="reply",
+                text="请先说说企业情况，比如“2026 年研发费用 120 万元”，我再帮你整理。",
+            )
+        items = [
+            _item(item, current_values.get((item.key, item.period.start_date.isoformat() if item.period else "")))
+            for item in complete
+        ]
+        return AssistantReply(
+            kind="profile_draft",
+            text="已整理出画像草稿，点击卡片核对并保存。",
+            items=items,
+            usage=None,
+        )
+
+    if complete:
+        names = "、".join(dict.fromkeys(label_of(item.key) for item in complete))
+        return AssistantReply(
+            kind="reply",
+            text=f"已记录{names}。需要整理画像时，请发送“{SUMMARIZE_MENTION}”。",
+        )
+
+    return AssistantReply(
+        kind="reply",
+        text=(
+            "我还需要一些企业情况。可以说“2026 年研发费用 120 万元”，"
+            f"或直接发“{SUMMARIZE_MENTION}”让我整理已有内容。"
+        ),
+    )

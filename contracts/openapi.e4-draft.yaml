@@ -1,0 +1,273 @@
+# E4 契约草案：惠说惠做对话与上传（#49，第一阶段）。
+#
+# 这不是现行契约，也不替换 contracts/openapi.yaml：
+#   - 复用现有 schema 一律用相对 $ref 指向 ./openapi.yaml#/components/...；
+#   - 不参与 generate_types.py，不影响 APP_VERSION；
+#   - 4 个操作已实现（services/api/app/routes/assistant.py），尚未并入正式契约。
+#
+# 口径见 docs/ASSISTANT_BACKEND_SCOPE.md 与 docs/devlog/M1-12-02-惠说惠做后端实施计划.md：
+# 会话存服务端、草稿不落库、上传只收 TXT/PDF/图片、未配置 OCR 时明确报错。
+
+openapi: 3.1.0
+info:
+  title: 惠策协同 · 惠说惠做（E4 草案）
+  version: 0.1.0-draft.1
+  description: 对话整理、会话与上传；保存仍走现有企业事实接口。
+
+x-e1-gate-model:
+  note: >-
+    与 E1 一致：`security` 只表达身份，部署模式相关的门禁写在每个操作的 `x-e1-gate` 里；
+    local 模式免门禁，restricted 下先过 demo cookie。
+
+paths:
+  /assistant/messages:
+    post:
+      operationId: sendAssistantMessage
+      summary: 一轮对话（追问 / 回执 / 草稿）
+      description: >-
+        文本与 fileIds 至少一个；`text` 去空白后以「@惠说惠做」开头即整理当前会话。
+        返回四种信息：`kind`（clarification / reply / profile_draft）、`text`、`questions`、
+        `items`（仅 profile_draft 非空）。`items` 每项带 `label`/`unitLabel`（后端唯一字典）、
+        `currentValue`（生成草稿时的原值快照，不作批量保存的版本校验依据）与 `evidence`
+        （messageId 或 fileId + 页码 + 逐字原句）。未绑定企业的账号不返回草稿，改为引导文案。
+      tags: [assistant]
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: restricted 下先过 demo 门禁；缺 cookie 一律 403 DEMO_SESSION_REQUIRED。
+      parameters:
+      - $ref: ./openapi.yaml#/components/parameters/CsrfToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId]
+              properties:
+                clientMessageId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                text:
+                  type: string
+                  maxLength: 2000
+                fileIds:
+                  type: array
+                  maxItems: 5
+                  items:
+                    $ref: ./openapi.yaml#/components/schemas/UUID
+      responses:
+        '200':
+          description: 本轮结论
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [kind, text, questions, items, truncated]
+                properties:
+                  kind:
+                    type: string
+                    enum: [clarification, reply, profile_draft]
+                  text:
+                    type: string
+                  questions:
+                    type: array
+                    items:
+                      type: string
+                  truncated:
+                    type: boolean
+                  usage:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key, label, value, unit, unitLabel, period, evidence]
+                      properties:
+                        key:
+                          $ref: ./openapi.yaml#/components/schemas/FactKey
+                        label:
+                          type: string
+                        value:
+                          $ref: ./openapi.yaml#/components/schemas/FactValue
+                        unit:
+                          $ref: ./openapi.yaml#/components/schemas/FactUnit
+                        unitLabel:
+                          type: string
+                        period:
+                          $ref: ./openapi.yaml#/components/schemas/Period
+                        currentValue:
+                          $ref: ./openapi.yaml#/components/schemas/FactValue
+                        evidence:
+                          type: array
+                          minItems: 1
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [quote]
+                            properties:
+                              messageId:
+                                type: string
+                              fileId:
+                                $ref: ./openapi.yaml#/components/schemas/UUID
+                              page:
+                                type: integer
+                                minimum: 1
+                              quote:
+                                type: string
+        '401':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '403':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '422':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '503':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+
+  /assistant/session:
+    get:
+      operationId: getAssistantSession
+      summary: 读取当前账号的会话
+      description: 一账号一会话；服务端保留全部用户原话与助手回复，前端刷新后可继续。
+      tags: [assistant]
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: 与其它业务接口相同。
+      responses:
+        '200':
+          description: 会话消息
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, role, text, createdAt, attachments]
+                      properties:
+                        id:
+                          type: string
+                        role:
+                          type: string
+                          enum: [user, assistant]
+                        text:
+                          type: string
+                        createdAt:
+                          $ref: ./openapi.yaml#/components/schemas/Timestamp
+                        attachments:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [fileId, name]
+                            properties:
+                              fileId:
+                                $ref: ./openapi.yaml#/components/schemas/UUID
+                              name:
+                                type: string
+        '401':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '403':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+
+  /assistant/session/reset:
+    post:
+      operationId: resetAssistantSession
+      summary: 新建对话（清空会话与上传文本，不动画像）
+      description: >-
+        删除该账号的会话与上传文件的提取文本；**画像里已保存的事实不受影响**。
+        前端在确认框里必须写明这句话。
+      tags: [assistant]
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: 与其它业务接口相同。
+      parameters:
+      - $ref: ./openapi.yaml#/components/parameters/CsrfToken
+      responses:
+        '204':
+          description: 已清空
+        '401':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '403':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+
+  /assistant/files:
+    post:
+      operationId: uploadAssistantFile
+      summary: 上传一份材料（TXT / PDF / 图片）
+      description: >-
+        只收 TXT、PDF 与图片；其它格式 422 UNSUPPORTED_FILE_TYPE。TXT 直读、PDF 取文本层，
+        扫描件与图片需要 OCR——未配置时返回 422 OCR_UNAVAILABLE，不假装识别。
+        只保存提取出的文本与页数，原件不落库。
+      tags: [assistant]
+      security:
+      - UserSession: []
+      x-e1-gate:
+        local: none
+        restricted: DemoSession
+        note: 与其它业务接口相同。
+      parameters:
+      - $ref: ./openapi.yaml#/components/parameters/CsrfToken
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: 已保存提取文本
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [fileId, name, kind, pageCount, charCount, warnings]
+                properties:
+                  fileId:
+                    $ref: ./openapi.yaml#/components/schemas/UUID
+                  name:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [text, pdf, image]
+                  pageCount:
+                    type: integer
+                    minimum: 1
+                  charCount:
+                    type: integer
+                    minimum: 0
+                  warnings:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '403':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
+        '422':
+          $ref: ./openapi.yaml#/components/responses/ApiFailure
