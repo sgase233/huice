@@ -1846,3 +1846,70 @@ def test_two_due_timers_do_not_run_twice(db, discovery, database_url_schema):
     )]
     assert statuses, "第一轮应当产生候选"
     assert "expired" not in statuses
+
+
+def test_a_manual_run_disabled_while_waiting_does_not_fetch(
+    db, discovery, database_url_schema
+):
+    """手动受理等锁期间被关闭：拿锁后复核到 enabled=false，不抓取、留终态（#87 复审 P2）。
+
+    用 Event 控制「子进程读到配置 → 关闭发现 → 放行」，让交错确定发生。
+    """
+
+    from datetime import datetime, timezone
+    from threading import Event, Thread
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+
+    first_read = Event()
+    proceed = Event()
+    original_get_settings = discovery.get_settings
+    counter = {"n": 0}
+
+    def gated_get_settings():
+        snapshot = original_get_settings()
+        counter["n"] += 1
+        if counter["n"] == 1:  # 拿锁前那一次：卡住，等主线程关闭发现
+            first_read.set()
+            assert proceed.wait(10)
+        return snapshot
+
+    discovery.get_settings = gated_get_settings
+    outcome: dict = {}
+
+    def go() -> None:
+        outcome["result"] = make_runner(
+            db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+        ).run(trigger="api", force=True, run_id=run_id)
+
+    thread = Thread(target=go)
+    thread.start()
+    assert first_read.wait(10)
+
+    # 等锁期间，审核员关闭发现
+    current = original_get_settings()
+    discovery.update_settings(
+        expected_revision=current["revision"],
+        enabled=False,
+        source_urls=list(current["source_urls"]),
+        interval_minutes=int(current["interval_minutes"]),
+        time_zone=current["time_zone"],
+    )
+
+    proceed.set()
+    thread.join(30)
+
+    result = outcome["result"]
+    assert result.ran is False
+    assert result.reason == "disabled"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    assert query_one(database_url_schema, "SELECT count(*) FROM policy_candidate")[0] == 0
