@@ -48,9 +48,6 @@ MIGRATIONS=(
     014_discovery_manual_trigger
     015_discovery_queued_run
     016_discovery_never_started
-    017_model_usage
-    018_assistant_session
-    019_assistant_file_pages
 )
 
 # 只报变量名与原因：连接串里有口令，绝不能回显。
