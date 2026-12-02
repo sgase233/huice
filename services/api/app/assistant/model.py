@@ -1,0 +1,158 @@
+"""让模型从一段文字里挑画像字段——**只当建议，不是结论**。
+
+与规则层的关系：
+
+- 模型负责「看懂自由表述」（规则只认固定句式）；
+- 但模型给出的一切都要过四道校验：字段在内、单位匹配、期间可解析、**引文逐字出现在原文**；
+- 任何一条不过、或模型超时/返回垃圾，就整条丢弃并退回规则层——不返回半成品草稿。
+
+输出契约（模型必须按这个形状回 JSON）：
+
+    {"items": [{"key": "rdExpense", "value": "120000.00", "unit": "CNY",
+                "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                "quote": "2026 年研发费用 12 万元"}]}
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from ..domain.fact_labels import FACT_LABELS, UNIT_LABELS
+
+#: 允许模型输出的单位（与 FactUnit 一致）。
+_ALLOWED_UNITS = set(UNIT_LABELS)
+
+#: 字段字典以中文名 + 键的形式给模型，避免它自己发明键。
+_DICTIONARY = "、".join(f"{key}（{label}）" for key, label in FACT_LABELS.items())
+
+SYSTEM_PROMPT = f"""你是企业画像整理助手。从用户文字里找出可以填入画像的字段，只输出 JSON。
+
+可用字段（键（中文名））：{_DICTIONARY}
+
+规则：
+1. 只输出 {{\"items\": [...]}}，不要解释、不要 markdown 代码块；
+2. 每项必须含 key、value、unit、period、quote：
+   - value：金额写成十进制字符串（如 \"120000.00\"），布尔写 true/false，代码/日期按原样；
+   - unit：CNY / person / ratio / code / date / boolean 之一；
+   - period：{{\"startDate\": \"YYYY-MM-DD\", \"endDate\": \"YYYY-MM-DD\"}}，年份明确时按全年；
+   - quote：**必须逐字复制用户原文里的一整句**，不要改写、不要拼接；
+3. 没有明确期间就不要猜（宁可不给该项），金额与期间必须来自原文；
+4. 不要输出画像里没有的字段。
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCandidate:
+    key: str
+    value: Any
+    unit: str
+    start: date
+    end: date
+    quote: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelUsageLike:
+    """与 ``LlmResult`` 的计数字段对齐，避免把整个结果对象传来传去。"""
+
+    prompt_tokens: int
+    completion_tokens: int
+    tokens_unknown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ModelExtraction:
+    candidates: tuple[ModelCandidate, ...]
+    usage: ModelUsageLike | None = None
+
+
+class ModelExtractionError(Exception):
+    """模型输出不可用（JSON 坏了、字段不合法、引文找不到）。调用方退回规则层。"""
+
+
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
+
+
+def _parse_json(text: str) -> dict[str, Any]:
+    body = text.strip()
+    fenced = _FENCE.search(body)
+    if fenced:
+        body = fenced.group(1).strip()
+    start = body.find("{")
+    end = body.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ModelExtractionError("no json")
+    try:
+        payload = json.loads(body[start : end + 1])
+    except ValueError:
+        raise ModelExtractionError("bad json") from None
+    if not isinstance(payload, dict):
+        raise ModelExtractionError("not object")
+    return payload
+
+
+def _parse_period(raw: Any) -> tuple[date, date]:
+    if not isinstance(raw, dict):
+        raise ModelExtractionError("bad period")
+    try:
+        start = date.fromisoformat(str(raw.get("startDate")))
+        end = date.fromisoformat(str(raw.get("endDate")))
+    except ValueError:
+        raise ModelExtractionError("bad period") from None
+    if start > end:
+        raise ModelExtractionError("bad period")
+    return start, end
+
+
+def _validated(payload: dict[str, Any], source: str) -> list[ModelCandidate]:
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise ModelExtractionError("items missing")
+    result: list[ModelCandidate] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ModelExtractionError("item not object")
+        key = item.get("key")
+        unit = item.get("unit")
+        quote = item.get("quote")
+        value = item.get("value")
+        if key not in FACT_LABELS or unit not in _ALLOWED_UNITS:
+            raise ModelExtractionError("unknown key or unit")
+        if not isinstance(quote, str) or not quote.strip() or quote not in source:
+            # 引文必须逐字可查：模型改写措辞就退回规则层，绝不放行
+            raise ModelExtractionError("quote not verbatim")
+        start, end = _parse_period(item.get("period"))
+        if value is None or value == "":
+            raise ModelExtractionError("empty value")
+        result.append(
+            ModelCandidate(
+                key=key, value=value, unit=unit, start=start, end=end, quote=quote.strip()
+            )
+        )
+    if not result:
+        raise ModelExtractionError("no items")
+    return result
+
+
+def extract_with_model(llm: Any, source: str) -> ModelExtraction:
+    """调用一次模型；任何不合规都抛 ``ModelExtractionError``（调用方退回规则）。"""
+
+    from ..errors import ApiProblem
+    from ..integrations.llm import MODEL_UNAVAILABLE_MESSAGE  # noqa: F401 - 保持错误码一致
+
+    try:
+        result = llm.complete(system=SYSTEM_PROMPT, user=source, max_tokens=800)
+    except ApiProblem:
+        raise ModelExtractionError("model unavailable") from None
+    payload = _parse_json(result.text)
+    candidates = _validated(payload, source)
+    usage = ModelUsageLike(
+        prompt_tokens=int(getattr(result, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(result, "completion_tokens", 0) or 0),
+        tokens_unknown=not getattr(result, "usage_known", True),
+    )
+    return ModelExtraction(candidates=tuple(candidates), usage=usage)

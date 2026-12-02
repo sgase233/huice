@@ -104,12 +104,26 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
         for item in files
         for page in (item.get("pages") or [])
     ]
+    llm_client = getattr(request.app.state, "llm", None)
     reply = build_reply(
         text=composed if not text else text,
         messages=messages,
         current_values=current_values,
         file_pages=pages,
+        llm=llm_client,
     )
+    if reply.usage is not None:
+        # 每轮模型调用记一行账（不含原文与密钥），用于对账与限流。
+        repository.record_usage(
+            scope="assistant",
+            user_id=identity.user_id,
+            mode=reply.usage.mode,
+            model=getattr(llm_client, "model_name", None),
+            input_tokens=reply.usage.input_tokens,
+            output_tokens=reply.usage.output_tokens,
+            tokens_unknown=False,
+            elapsed_ms=0,
+        )
 
     if enterprise_id is None:
         # 未绑定企业时不生成草稿：引导去建号（第一阶段最小处理，见实施计划 §2.6）。

@@ -28,7 +28,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from ..domain.fact_labels import label_of, unit_label_of
 from ..domain.industry_codes import search as search_industry
-from ..schemas import AssistantEvidence, AssistantItem, AssistantReply, Period
+from ..schemas import AssistantEvidence, AssistantItem, AssistantReply, AssistantUsage, Period
 
 #: 触发整理：消息以 @ 提及时（去掉首尾空白后）。
 SUMMARIZE_MENTION = "@惠说惠做"
@@ -71,9 +71,13 @@ class Candidate:
     file_id: str | None = None
     page: int | None = None
     year: int | None = None
+    start_date: date | None = None
+    end_date: date | None = None
 
     @property
     def period(self) -> Period | None:
+        if self.start_date is not None and self.end_date is not None:
+            return Period(start_date=self.start_date, end_date=self.end_date)
         if self.year is None:
             return None
         return Period(start_date=date(self.year, 1, 1), end_date=date(self.year, 12, 31))
@@ -101,6 +105,8 @@ class ConversationMessage:
 @dataclass(slots=True)
 class Analysis:
     candidates: list[Candidate] = field(default_factory=list)
+    #: 模型调用用量（规则层为空）；路由据此写 model_usage。
+    usage: object | None = None
     missing_period: Candidate | None = None
     year: int | None = None
 
@@ -263,17 +269,81 @@ def _item(candidate: Candidate, current_value: object) -> AssistantItem:
     )
 
 
+def _usage_of(analysis: Analysis) -> AssistantUsage | None:
+    """把模型层给的用量转成 wire 形状；规则层（没有 usage）返回 None。"""
+
+    usage = analysis.usage
+    if usage is None:
+        return None
+    return AssistantUsage(
+        mode="deepseek",
+        input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+        output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+    )
+
+
+def _model_analysis(
+    llm, messages: list[ConversationMessage], file_pages: list[FilePage]
+) -> Analysis | None:
+    """模型抽取：通过四道校验才采用；任何不合规返回 ``None``（调用方退回规则）。"""
+
+    from .model import ModelExtractionError, extract_with_model
+
+    source = chr(10).join([item.text for item in messages] + [page.text for page in file_pages])
+    if not source.strip():
+        return None
+    try:
+        extraction = extract_with_model(llm, source)
+    except ModelExtractionError:
+        return None
+
+    analysis = Analysis()
+    for item in extraction.candidates:
+        message_id = next((m.id for m in messages if item.quote in m.text), None)
+        file_id = page_no = None
+        if message_id is None:
+            for page in file_pages:
+                if item.quote in page.text:
+                    file_id, page_no = page.file_id, page.page
+                    break
+        if message_id is None and file_id is None:
+            # 引文校验过了却定位不到来源：宁可退回规则，也不产出没有出处的建议
+            return None
+        analysis.candidates.append(
+            Candidate(
+                key=item.key,
+                value=str(item.value),
+                quote=item.quote,
+                message_id=message_id,
+                file_id=file_id,
+                page=page_no,
+                start_date=item.start,
+                end_date=item.end,
+            )
+        )
+    analysis.usage = extraction.usage
+    return analysis
+
+
 def build_reply(
     *,
     text: str,
     messages: list[ConversationMessage],
     current_values: dict[tuple[str, str], object],
     file_pages: list[FilePage] | None = None,
+    llm=None,
 ) -> AssistantReply:
-    """一轮对话的结论。``current_values`` 是画像里同 (key, 期间) 的现成值，用于「原值」。"""
+    """一轮对话的结论。``current_values`` 是画像里同 (key, 期间) 的现成值，用于「原值」。
+
+    ``llm`` 只在 ``deepseek`` 模式传入：模型先试，不合规就退回规则（规则永远可跑）。
+    """
 
     summarising = wants_summary(text)
-    analysis = analyse(messages, file_pages)
+    analysis = None
+    if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
+        analysis = _model_analysis(llm, messages, file_pages or [])
+    if analysis is None:
+        analysis = analyse(messages, file_pages)
 
     if analysis.missing_period is not None:
         key = analysis.missing_period.key
@@ -299,7 +369,7 @@ def build_reply(
             kind="profile_draft",
             text="已整理出画像草稿，点击卡片核对并保存。",
             items=items,
-            usage=None,
+            usage=_usage_of(analysis),
         )
 
     if complete:
@@ -307,6 +377,7 @@ def build_reply(
         return AssistantReply(
             kind="reply",
             text=f"已记录{names}。需要整理画像时，请发送“{SUMMARIZE_MENTION}”。",
+            usage=_usage_of(analysis),
         )
 
     return AssistantReply(

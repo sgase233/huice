@@ -1,0 +1,106 @@
+"""模型抽取层：四道校验与退回规则（用假模型，不联网）。"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from app.assistant.model import ModelExtractionError, extract_with_model
+from app.assistant.service import ConversationMessage, build_reply
+
+SOURCE = "2026 年研发费用 12 万元，营业收入 300 万元。"
+
+
+def _llm(payload: str, mode: str = "deepseek"):
+    class FakeLlm:
+        def __init__(self) -> None:
+            self.mode = mode
+            self.model_name = "fake"
+
+        def complete(self, *, system, user, max_tokens):  # noqa: ANN001
+            return SimpleNamespace(
+                text=payload,
+                model="fake",
+                prompt_tokens=11,
+                completion_tokens=7,
+                elapsed_ms=1,
+            )
+
+    return FakeLlm()
+
+
+def _payload(**overrides) -> str:
+    item = {
+        "key": "rdExpense",
+        "value": "120000.00",
+        "unit": "CNY",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026 年研发费用 12 万元",
+    }
+    item.update(overrides)
+    return json.dumps({"items": [item]}, ensure_ascii=False)
+
+
+def test_a_valid_model_answer_is_accepted_with_usage():
+    extraction = extract_with_model(_llm(_payload()), SOURCE)
+
+    [candidate] = extraction.candidates
+    assert candidate.key == "rdExpense"
+    assert candidate.quote in SOURCE
+    assert extraction.usage.prompt_tokens == 11
+
+
+def test_a_paraphrased_quote_is_rejected():
+    with pytest_raises():
+        extract_with_model(_llm(_payload(quote="研发费用为 12 万元")), SOURCE)
+
+
+def test_an_unknown_key_is_rejected():
+    with pytest_raises():
+        extract_with_model(_llm(_payload(key="rdExpenses")), SOURCE)
+
+
+def test_garbage_output_is_rejected():
+    with pytest_raises():
+        extract_with_model(_llm("这不是 JSON"), SOURCE)
+
+
+def test_the_draft_uses_model_period_and_records_usage():
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={},
+        llm=_llm(_payload()),
+    )
+
+    assert reply.kind == "profile_draft"
+    [item] = reply.items
+    assert item.value == "120000.00"
+    assert item.period.start_date.isoformat() == "2026-01-01"
+    assert item.evidence[0].message_id == "c1"
+    assert reply.usage is not None and reply.usage.mode == "deepseek"
+
+
+def test_an_invalid_model_answer_falls_back_to_rules():
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={},
+        llm=_llm(_payload(quote="改写过的一句话")),
+    )
+
+    # 规则层仍然读得出两项金额
+    assert reply.kind == "profile_draft"
+    assert {item.key for item in reply.items} == {"rdExpense", "revenue"}
+    assert reply.usage is None
+
+
+class pytest_raises:
+    """极简上下文管理器：断言抛 ``ModelExtractionError``。"""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        assert exc_type is ModelExtractionError, f"期望 ModelExtractionError，实际 {exc_type}"
+        return True
