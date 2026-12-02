@@ -58,6 +58,14 @@ _CANDIDATE_COLUMNS = (
 )
 
 
+class _RunNotAdoptable(Exception):
+    """受理行已不是 queued：迟到的子进程必须原地停下，不得改写终态。"""
+
+    def __init__(self, run_id: UUID) -> None:
+        super().__init__(f"run {run_id} is not adoptable")
+        self.run_id = run_id
+
+
 class DiscoveryRepository:
     def __init__(self, db: Database, cursor_secret: str) -> None:
         self._db = db
@@ -327,16 +335,23 @@ class DiscoveryRepository:
     ) -> None:
         with conn.cursor() as cur:
             # 手动触发在受理时已落过一行 queued：这里就地改成 running，保持同一个 id，
-            # 202 才能一直追踪到结果（#87 复审 P1）。其余触发方式没有预置行，照常插入。
+            # 202 才能一直追踪到结果（#87 复审 P1）。
+            # 只接管**仍然是 queued** 的行：如果它已经被超时回收成 failed/never_started，
+            # 迟到的子进程必须停下来，而不是把终态改回 running（#87 复审 P2）。
             cur.execute(
                 "INSERT INTO discovery_run (id, trigger, started_at, status, late_by_seconds) "
-                "VALUES (%s, %s, %s, 'running', %s) "
-                # 只改「状态」与计数列：started_at / trigger 是守卫锁住的列，
-                # 而且受理时刻本身就是这次运行的真实起点（含排队时长）。
-                "ON CONFLICT (id) DO UPDATE SET "
-                "  status = 'running', late_by_seconds = EXCLUDED.late_by_seconds",
+                "VALUES (%s, %s, %s, 'running', %s) ON CONFLICT (id) DO NOTHING",
                 (run_id, trigger, started_at, late_by_seconds),
             )
+            if cur.rowcount == 0:
+                cur.execute(
+                    "UPDATE discovery_run SET status = 'running', late_by_seconds = %s "
+                    "WHERE id = %s AND status = 'queued' RETURNING id",
+                    (late_by_seconds, run_id),
+                )
+                if cur.fetchone() is None:
+                    # 已被回收/已被别人接管：本轮不跑，不改任何终态。
+                    raise _RunNotAdoptable(run_id)
             cur.execute(
                 "UPDATE discovery_settings SET next_run_at = %s WHERE id = 1", (next_run_at,)
             )

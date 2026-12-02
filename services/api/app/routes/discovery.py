@@ -182,6 +182,9 @@ def list_discovery_runs(
     limit: int = Query(default=20, ge=1, le=50),
 ) -> DiscoveryRunList:
     require_reviewer_read(request)
+    # 用户可能只在页面上轮询运行记录：读之前先按 10 分钟阈值回收陈旧 queued 行，
+    # 否则子进程崩了就再也没有触发点（#87 复审 P1）。
+    request.app.state.discovery.close_stale_queued(now=datetime.now(timezone.utc))
     page = request.app.state.discovery.list_runs(cursor=cursor, limit=limit)
     return DiscoveryRunList(
         items=[_run_of(row) for row in page["items"]], next_cursor=page["next_cursor"]

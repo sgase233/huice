@@ -1555,3 +1555,34 @@ def test_a_stale_queued_run_is_closed_by_the_sweeper(discovery, database_url_sch
     assert row == ("failed", "never_started")
     # 再扫一遍不会重复计数（已经是终态）
     assert discovery.close_stale_queued(now=now) == 0
+
+
+def test_a_recovered_run_is_not_resurrected_by_a_late_child(
+    db, discovery, database_url_schema
+):
+    """先回收成 never_started，迟到的子进程不得把它改回 running（#87 复审 P2）。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+    assert discovery.close_stale_queued(now=now) == 1
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran is False
+    assert outcome.reason == "queued_lost"
+    # 终态没被改写
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    # 也没有抓取副作用：没有候选入库
+    assert query_one(database_url_schema, "SELECT count(*) FROM policy_candidate")[0] == 0

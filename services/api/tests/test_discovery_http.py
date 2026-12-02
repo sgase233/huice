@@ -1121,3 +1121,28 @@ def test_a_machine_draft_candidate_exposes_its_extraction_mode(
 
     assert response.status_code == 200
     assert response.json()["extractionMode"] == "rule_fallback"
+
+
+def test_polling_the_run_list_recovers_a_stale_queued_run(
+    app_db, reviewer, database_url_schema
+):
+    """只轮询运行记录、不再触发抓取，也要能看到终态（#87 复审 P1）。"""
+
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+
+    response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")

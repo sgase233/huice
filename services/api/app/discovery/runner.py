@@ -37,7 +37,7 @@ from psycopg import Connection, OperationalError
 from psycopg.errors import UniqueViolation
 
 from ..db import Database
-from ..integrations.discovery import DiscoveryRepository
+from ..integrations.discovery import DiscoveryRepository, _RunNotAdoptable
 from .extraction import CODE_BODY_EMPTY, CODE_NO_CRITERIA, CandidateExtraction, extract_candidate
 from .fetch import (
     MAX_CANDIDATES_PER_RUN,
@@ -200,6 +200,15 @@ class DiscoveryRunner:
                     )
                 finally:
                     self._release_lock(conn)
+        except _RunNotAdoptable:
+            # 受理行已被超时回收（或已被别的进程接管）：本轮原地停下，
+            # 不改终态、也不产生任何抓取副作用（#87 复审 P2）。
+            logger.warning("受理的运行已结束，本轮不再执行 run=%s", run_id)
+            return DiscoveryOutcome(
+                ran=False,
+                reason="queued_lost",
+                detail="这次受理的运行已被结束（超时回收或已由其它进程接管），本轮不再执行。",
+            )
         except OperationalError as exc:
             # 连专用连接都开不起来：本轮一个字节都没写；受理行也收成终态。
             logger.warning("发现运行无法建立可用的数据库连接：%s", type(exc).__name__)
