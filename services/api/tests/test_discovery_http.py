@@ -1155,8 +1155,9 @@ def test_polling_recovers_a_crashed_running_run(app_db, reviewer, database_url_s
     from uuid import uuid4
 
     run_id = uuid4()
+    # 受理于 5 分钟前：超过「安静 60 秒」的阈值，才属于可回收的崩溃行。
     app_db.state.discovery.queue_run(
-        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc) - timedelta(minutes=5)
     )
     # 把它推到 running（模拟子进程已接管），然后「进程崩掉」——没有任何人持锁。
     with psycopg.connect(database_url_schema) as conn:
@@ -1185,7 +1186,7 @@ def test_polling_does_not_touch_a_run_whose_lock_is_held(
 
     run_id = uuid4()
     app_db.state.discovery.queue_run(
-        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc) - timedelta(minutes=5)
     )
     with psycopg.connect(database_url_schema) as conn:
         conn.execute("UPDATE discovery_run SET status = 'running' WHERE id = %s", (run_id,))

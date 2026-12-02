@@ -1587,3 +1587,67 @@ def test_a_recovered_run_is_not_resurrected_by_a_late_child(
     assert row == ("failed", "never_started")
     # 也没有抓取副作用：没有候选入库
     assert query_one(database_url_schema, "SELECT count(*) FROM policy_candidate")[0] == 0
+
+
+def test_recovery_does_not_block_a_freshly_accepted_run(db, discovery, database_url_schema):
+    """列表恢复动作不能和刚受理的子进程抢锁（#87 复审 P1）。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=now)
+
+    # 等价于「用户刷新了一次运行列表」：两处回收都会跑
+    discovery.recover_crashed_running(now=now)
+    discovery.close_stale_queued(now=now)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran is True, outcome.detail
+    row = query_one(
+        database_url_schema,
+        "SELECT status FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row[0] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_failed_adoption_rolls_back_the_candidate_rotation(
+    db, discovery, database_url_schema
+):
+    """接管失败时，同一事务里的候选轮换必须一起回滚（#87 复审 P1 后半段）。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    configure(discovery)
+    # 先跑一轮，留一条待审核候选
+    make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="timer")
+    before = query_all(
+        database_url_schema, "SELECT id, status FROM policy_candidate ORDER BY id"
+    )
+    assert before, "需要先有一条候选，才能验证轮换回滚"
+
+    # 受理一条会被回收的 queued 行，然后让「迟到的子进程」尝试接管
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+    assert discovery.close_stale_queued(now=now) == 1
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.reason == "queued_lost"
+    after = query_all(
+        database_url_schema, "SELECT id, status FROM policy_candidate ORDER BY id"
+    )
+    # 轮换（把旧候选置 expired）虽然执行过，但随接管失败一起回滚了
+    assert after == before

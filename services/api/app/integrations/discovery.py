@@ -380,36 +380,35 @@ class DiscoveryRepository:
                 (reason, finished_at, run_id),
             )
 
+    #: 崩溃的 running 行至少「安静」这么久才回收：给刚启动的一轮留出余地，
+    #: 避免把「runner 刚插完行、还没开始干活」误判成崩溃。
+    CRASHED_RUN_MIN_AGE_SECONDS = 60
+
     def recover_crashed_running(self, *, now: datetime) -> int:
         """把「进程已死、行还停在 running」的记录收成终态（failed/lock_lost）。
 
-        判据不是时间，而是**运行锁是否有人持有**：先真的去抢与 runner 同一把 advisory lock。
+        判据是**运行锁有没有人持有**，但这里**只读探测、不去抢锁**：抢锁会和刚受理的子进程
+        撞车——查询先拿到锁的那一瞬间，子进程会以为有别的运行在跑，把自己的 queued 行收成
+        lock_lost（M2 在 #87 复审 P1）。所以：
 
-        - 抢到 → 说明当前没有任何一轮在跑，任何 ``running`` 行都是残留，可安全收尾；随后立刻解锁；
-        - 抢不到 → 有进程正持锁跑着，**一个字节都不改**，避免把正常运行误判成失败。
-
-        这样「进程崩了、用户只刷新页面」也能看到终态，而不必等下一轮抓取（#87 复审 P1）。
+        1. 用 ``pg_locks`` 判断锁是否被持有；被持有 → 有进程在跑，一个字节都不改；
+        2. 没被持有 → 只回收**已安静超过 60 秒**的 running 行，给刚启动的一轮留余地；
+        3. 数据库不可用 → 静默跳过，下次读取再试。
         """
 
+        if self.discovery_lock_held():
+            return 0
+        cutoff_seconds = self.CRASHED_RUN_MIN_AGE_SECONDS
         try:
-            with self._db.dedicated_connection() as conn:
-                taken = conn.execute(
-                    "SELECT pg_try_advisory_lock(hashtext('huice.discovery'))"
-                ).fetchone()[0]
-                if not taken:
-                    return 0
-                try:
-                    cursor = conn.execute(
-                        "UPDATE discovery_run SET status = 'failed', "
-                        "terminal_reason = 'lock_lost', finished_at = %s "
-                        "WHERE status = 'running'",
-                        (now,),
-                    )
-                    return cursor.rowcount
-                finally:
-                    conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+            with self._db.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE discovery_run SET status = 'failed', "
+                    "terminal_reason = 'lock_lost', finished_at = %s "
+                    "WHERE status = 'running' AND started_at < %s - make_interval(secs => %s)",
+                    (now, now, cutoff_seconds),
+                )
+                return cur.rowcount
         except OperationalError:
-            # 数据库暂时不可用：这一轮什么也没改，等下次读列表/触发再试。
             return 0
 
     def close_stale_queued(self, *, now: datetime, older_than_seconds: int = 600) -> int:
