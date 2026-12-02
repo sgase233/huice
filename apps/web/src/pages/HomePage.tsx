@@ -1,3 +1,4 @@
+import { HomeAbout, HomeFooter } from '../components/HomeClosing';
 import ThemeToggle from '../components/ThemeToggle';
 import officeImage from '../assets/home/office.png';
 import documentsImage from '../assets/home/documents.png';
@@ -60,9 +61,9 @@ export default function HomePage() {
         </div>
       </div></section>
       <section className="home-process home-wrap" id="how-it-works"><div className="home-section-heading"><div><h2>把复杂政策，拆成清晰的步骤</h2><p>从了解企业情况到整理材料，每一步都可以回到依据继续核对。</p></div><span className="home-section-aside">企业政策核对流程</span></div><ol className="home-steps">{steps.map((step, index) => <li key={step.title}><div className="home-step-top"><span className="home-step-icon"><StepIcon name={step.icon} /></span><span className="home-step-number">0{index + 1}</span></div><h3>{step.title}</h3><p>{step.text}</p></li>)}</ol></section>
-      <section className="home-about" id="about"><div className="home-wrap home-about-grid"><div><h2>结论之外，<br />更要看见依据。</h2><p>政策核对需要结合企业事实、政策原文与人工复核。惠策协同帮助整理信息，让需要补充和核实的地方更清楚。</p></div><div className="home-about-detail"><h3>使用前请了解</h3><p>政策信息用于辅助整理，不构成税务专业意见。办理前请核对官方通知，并咨询财税专业人员。</p><a href="#enterprise">进入工作台 <span aria-hidden="true">→</span></a></div></div></section>
+      <HomeAbout />
     </main>
-    <footer className="home-footer"><div className="home-wrap"><strong>惠策协同</strong><span>让政策信息更清晰，让每一步核对有迹可循。</span></div></footer>
+    <HomeFooter />
   </div>;
 }
 import { useEffect, useRef, useState } from 'react';
