@@ -468,14 +468,44 @@ def test_a_page_with_attachments_records_the_urls_without_storing_a_note(
     ], "提示是派生的，不该再存一份会被编辑覆盖的副本"
 
 
-def test_extraction_without_criteria_stages_an_explicit_failure(
+def test_extraction_without_rule_hits_stages_a_machine_draft(
     db, discovery, database_url_schema
 ):
+    """规则没命中时给「机器初稿」：候选进 pending_review，条件一律标 manual_review。"""
+
     configure(discovery)
 
     outcome = make_runner(db, discovery, FakeFetcher(
         {LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE}
     ), llm=EmptyLlm()).run(trigger="timer")
+
+    assert outcome.reason == "completed"
+    status, extraction, criteria = query_one(
+        database_url_schema,
+        "SELECT status, extraction, criteria FROM policy_candidate",
+    )
+    assert status == "pending_review"
+    assert extraction["mode"] == "rule_fallback"
+    assert criteria
+    for item in criteria:
+        assert item["expression"]["op"] == "manual_review"
+
+
+def test_extraction_without_any_locatable_sentence_fails_explicitly(
+    db, discovery, database_url_schema
+):
+    """正文里没有可定位句式时仍然如实失败——初稿兜底不是「一定能出草稿」。"""
+
+    configure(discovery)
+    # 列表页 → 只有这一篇文章；正文里没有任何可定位句式。
+    bare_url = "https://www.gov.cn/zhengce/content/2026-11/12/content_bare.htm"
+    bare = page(bare_url, "某某委员会公告\n经研究，现将有关事项公布如下。\n各有关单位按照既有要求办理，具体安排另行公布。\n本公告未尽事宜，按照国家和本市有关规定执行。\n特此通知。\n")
+    list_page = page(
+        LIST_URL, "政策文件列表", markup=f'<html><body><a href="{bare_url}">公告</a></body></html>'
+    )
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: list_page, bare_url: bare}), llm=EmptyLlm()
+    ).run(trigger="timer")
 
     assert outcome.reason == "completed"
     status, extraction = query_one(
@@ -1400,3 +1430,486 @@ def test_010_upgrades_a_database_that_ran_an_older_version(database_url_schema):
         "AND indexname = 'policy_candidate_active_hash'",
     )[0]
     assert "(content_hash, source_url)" in definition
+
+
+def test_manual_trigger_claim_is_atomic(discovery):
+    """受理名额由一条条件 UPDATE 抢占：窗口内第二次必然拿不到（#87 复审 P2）。"""
+
+    configure(discovery)
+
+    first = discovery.claim_manual_trigger(window_seconds=600)
+
+    assert first is not None
+    assert discovery.claim_manual_trigger(window_seconds=600) is None
+    assert discovery.manual_trigger_at() == first
+
+
+def test_the_lock_probe_sees_the_runners_advisory_lock(db, discovery):
+    """``discovery_lock_held`` 认的键必须与 runner 抢的是同一把。"""
+
+    assert discovery.discovery_lock_held() is False
+
+    with db.connection() as conn:
+        conn.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            assert discovery.discovery_lock_held() is True
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert discovery.discovery_lock_held() is False
+
+
+def test_a_queued_manual_run_is_adopted_by_the_runner(db, discovery, database_url_schema):
+    """受理时落的 queued 行要被本轮就地接管（同一个 id），202 才追得到结果。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran
+    row = query_one(
+        database_url_schema,
+        "SELECT status FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row[0] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_a_queued_run_is_closed_as_skipped_when_the_lock_is_taken(
+    db, discovery, database_url_schema
+):
+    """定时器抢先拿到锁：这次手动请求留下一条「已跳过」的记录，而不是永远 queued。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+
+    with db.connection() as conn:
+        conn.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            outcome = make_runner(
+                db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+            ).run(trigger="api", force=True, run_id=run_id)
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert outcome.reason == "locked"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "lock_lost")
+
+
+def test_a_queued_run_closed_after_disable_is_marked_never_started(
+    db, discovery, database_url_schema
+):
+    """受理之后、runner 读配置前被关闭：这行要有终态，不能永远 queued（#87 复审 P1）。"""
+
+    from datetime import datetime, timezone
+
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc))
+    configure(discovery, enabled=False)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.reason == "disabled"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+
+
+def test_a_stale_queued_run_is_closed_by_the_sweeper(discovery, database_url_schema):
+    """进程崩了、根本没起来的受理行：下一次运行开头按 10 分钟阈值收成终态。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+
+    assert discovery.close_stale_queued(now=now) == 1
+
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    # 再扫一遍不会重复计数（已经是终态）
+    assert discovery.close_stale_queued(now=now) == 0
+
+
+def test_a_recovered_run_is_not_resurrected_by_a_late_child(
+    db, discovery, database_url_schema
+):
+    """先回收成 never_started，迟到的子进程不得把它改回 running（#87 复审 P2）。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    configure(discovery)  # 功能必须是启用的，否则会在接管之前就以 disabled 早退
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+    assert discovery.close_stale_queued(now=now) == 1
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran is False
+    assert outcome.reason == "queued_lost"
+    # 终态没被改写
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    # 也没有抓取副作用：没有候选入库
+    assert query_one(database_url_schema, "SELECT count(*) FROM policy_candidate")[0] == 0
+
+
+def test_recovery_does_not_block_a_freshly_accepted_run(db, discovery, database_url_schema):
+    """列表恢复动作不能和刚受理的子进程抢锁（#87 复审 P1）。"""
+
+    from datetime import datetime, timezone
+
+    configure(discovery)
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=now)
+
+    # 等价于「用户刷新了一次运行列表」：两处回收都会跑
+    discovery.recover_crashed_running(now=now)
+    discovery.close_stale_queued(now=now)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.ran is True, outcome.detail
+    row = query_one(
+        database_url_schema,
+        "SELECT status FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row[0] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_failed_adoption_rolls_back_the_candidate_rotation(
+    db, discovery, database_url_schema
+):
+    """接管失败时，同一事务里的候选轮换必须一起回滚（#87 复审 P1 后半段）。"""
+
+    from datetime import datetime, timedelta, timezone
+
+    configure(discovery)
+    # 先跑一轮，留一条待审核候选
+    make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="timer")
+    before = query_all(
+        database_url_schema, "SELECT id, status FROM policy_candidate ORDER BY id"
+    )
+    assert before, "需要先有一条候选，才能验证轮换回滚"
+
+    # 受理一条会被回收的 queued 行，然后让「迟到的子进程」尝试接管
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+    assert discovery.close_stale_queued(now=now) == 1
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+
+    assert outcome.reason == "queued_lost"
+    after = query_all(
+        database_url_schema, "SELECT id, status FROM policy_candidate ORDER BY id"
+    )
+    # 轮换（把旧候选置 expired）虽然执行过，但随接管失败一起回滚了
+    assert after == before
+
+
+def test_a_manual_run_rides_out_a_short_lock_hold(db, discovery, database_url_schema):
+    """恢复操作短暂持锁时，手动受理要能等到锁释放后正常跑，而不是被判 lock_lost。"""
+
+    import time
+    from datetime import datetime, timezone
+    from threading import Thread
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+
+    def hold_briefly() -> None:
+        with psycopg.connect(database_url_schema, autocommit=True) as holder:
+            holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+            time.sleep(0.3)
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    holder = Thread(target=hold_briefly)
+    holder.start()
+    time.sleep(0.05)  # 确保对方已经持锁
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="api", force=True, run_id=run_id)
+    holder.join()
+
+    assert outcome.ran is True, outcome.detail
+    row = query_one(
+        database_url_schema,
+        "SELECT status FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row[0] in {"succeeded", "partial_failed", "failed"}
+
+
+def test_timer_and_cli_also_ride_out_a_short_recovery_hold(db, discovery, database_url_schema):
+    """恢复操作短暂持锁时，timer 与 CLI 也不该白跳一轮（#87 复审 P2）。"""
+
+    import time
+    from threading import Thread
+
+    for trigger in ("timer", "cli"):
+        configure(discovery)
+
+        def hold_briefly() -> None:
+            with psycopg.connect(database_url_schema, autocommit=True) as holder:
+                holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+                time.sleep(0.3)
+                holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+        holder = Thread(target=hold_briefly)
+        holder.start()
+        time.sleep(0.05)
+
+        outcome = make_runner(
+            db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+        ).run(trigger=trigger, force=True)
+        holder.join()
+
+        assert outcome.ran is True, f"{trigger}: {outcome.detail}"
+
+
+def test_a_long_hold_still_prevents_overlapping_runs(db, discovery, database_url_schema):
+    """真的有一轮在跑（长时间持锁）时，重试耗尽后仍然跳过，不叠跑。"""
+
+    import time
+    from threading import Thread
+
+    configure(discovery)
+
+    def hold_long() -> None:
+        with psycopg.connect(database_url_schema, autocommit=True) as holder:
+            holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+            time.sleep(1.5)  # 超过 20 × 50ms 的重试预算
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    holder = Thread(target=hold_long)
+    holder.start()
+    time.sleep(0.05)
+
+    outcome = make_runner(
+        db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+    ).run(trigger="timer", force=True)
+    holder.join()
+
+    assert outcome.ran is False
+    assert outcome.reason == "locked"
+
+
+def test_recovery_leaves_a_live_run_alone_while_it_holds_the_lock(
+    db, discovery, database_url_schema
+):
+    """受控交错：正在运行的一轮持锁期间调用恢复，不得把它的行标成失败（#87 复审 P2）。"""
+
+    import time
+    from datetime import datetime, timedelta, timezone
+    from threading import Thread
+
+    configure(discovery)
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=5)
+    )
+
+    class SlowFetcher:
+        """让这一轮跑得久一点，好在这段时间里调用恢复。"""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def fetch(self, url):
+            time.sleep(0.4)
+            return self._inner.fetch(url)
+
+    runner = make_runner(
+        db,
+        discovery,
+        SlowFetcher(FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})),
+    )
+    thread = Thread(target=lambda: runner.run(trigger="api", force=True, run_id=run_id))
+    thread.start()
+    time.sleep(0.15)  # 等它拿到锁、把行改成 running
+
+    recovered = discovery.recover_crashed_running(now=datetime.now(timezone.utc))
+    thread.join()
+
+    assert recovered == 0, "运行锁被持有期间，恢复不得改动任何行"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert not (row[0] == "failed" and row[1] == "lock_lost"), "正常运行被误标成 lock_lost"
+
+
+def test_two_due_timers_do_not_run_twice(db, discovery, database_url_schema):
+    """两个同时到期的定时任务：只有一个真正运行，另一个等到锁后重读配置、判为未到期。
+
+    用 barrier 卡住两个线程「拿锁前读配置」这一步，保证交错是确定的，不依赖 sleep。
+    """
+
+    from threading import Barrier, Lock, Thread
+
+    configure(discovery)
+
+    barrier = Barrier(2, timeout=10)
+    counter = Lock()
+    state = {"calls": 0}
+    original_get_settings = discovery.get_settings
+
+    def gated_get_settings():
+        snapshot = original_get_settings()
+        with counter:
+            state["calls"] += 1
+            gate = state["calls"] <= 2  # 只卡住两个线程的「拿锁前」那一次
+        if gate:
+            barrier.wait()
+        return snapshot
+
+    discovery.get_settings = gated_get_settings
+    results: list = []
+
+    def go() -> None:
+        results.append(
+            make_runner(
+                db,
+                discovery,
+                FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE}),
+            ).run(trigger="timer")
+        )
+
+    threads = [Thread(target=go), Thread(target=go)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert len(results) == 2
+    ran = [outcome for outcome in results if outcome.ran]
+    assert len(ran) == 1, [outcome.reason for outcome in results]
+    skipped = [outcome for outcome in results if not outcome.ran]
+    assert skipped[0].reason == "not_due"
+
+    # 只写了一行运行记录；第一轮产生的候选没有被第二轮轮换过期
+    assert query_one(database_url_schema, "SELECT count(*) FROM discovery_run")[0] == 1
+    statuses = [row[0] for row in query_all(
+        database_url_schema, "SELECT status FROM policy_candidate"
+    )]
+    assert statuses, "第一轮应当产生候选"
+    assert "expired" not in statuses
+
+
+def test_a_manual_run_disabled_while_waiting_does_not_fetch(
+    db, discovery, database_url_schema
+):
+    """手动受理等锁期间被关闭：拿锁后复核到 enabled=false，不抓取、留终态（#87 复审 P2）。
+
+    用 Event 控制「子进程读到配置 → 关闭发现 → 放行」，让交错确定发生。
+    """
+
+    from datetime import datetime, timezone
+    from threading import Event, Thread
+
+    configure(discovery)
+    run_id = uuid4()
+    discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc)
+    )
+
+    first_read = Event()
+    proceed = Event()
+    original_get_settings = discovery.get_settings
+    counter = {"n": 0}
+
+    def gated_get_settings():
+        snapshot = original_get_settings()
+        counter["n"] += 1
+        if counter["n"] == 1:  # 拿锁前那一次：卡住，等主线程关闭发现
+            first_read.set()
+            assert proceed.wait(10)
+        return snapshot
+
+    discovery.get_settings = gated_get_settings
+    outcome: dict = {}
+
+    def go() -> None:
+        outcome["result"] = make_runner(
+            db, discovery, FakeFetcher({LIST_URL: LIST_PAGE, ARTICLE_URL: ARTICLE_PAGE})
+        ).run(trigger="api", force=True, run_id=run_id)
+
+    thread = Thread(target=go)
+    thread.start()
+    assert first_read.wait(10)
+
+    # 等锁期间，审核员关闭发现
+    current = original_get_settings()
+    discovery.update_settings(
+        expected_revision=current["revision"],
+        enabled=False,
+        source_urls=list(current["source_urls"]),
+        interval_minutes=int(current["interval_minutes"]),
+        time_zone=current["time_zone"],
+    )
+
+    proceed.set()
+    thread.join(30)
+
+    result = outcome["result"]
+    assert result.ran is False
+    assert result.reason == "disabled"
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+    assert query_one(database_url_schema, "SELECT count(*) FROM policy_candidate")[0] == 0

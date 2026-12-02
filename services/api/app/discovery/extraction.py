@@ -22,14 +22,16 @@ E2 的候选提交后就是一条政策草稿（DISC-07 → API-04 等价链路�
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from ..agents.extraction import ExtractionSource, extract_criteria
-from ..domain.citations import CriterionInput, SourceText
+from ..domain.citations import CriterionInput, SourceSpanCheck, SourceText, quote_hash
 from ..domain.packing import criterion_wire, finding_wire, pack_criteria
 from ..errors import ApiProblem
+from uuid import NAMESPACE_URL, uuid5
 
 #: 候选阶段引用片段的版本标签；提交时整体改挂到新建版本号。
 CANDIDATE_SOURCE_VERSION = "candidate"
@@ -50,6 +52,88 @@ class CandidateExtraction:
     usage: dict[str, Any] | None = None
     tokens_used: int = 0
     tokens_known: bool = True
+
+
+
+#: 抽取规则一条都没命中时，用来定位「值得人工看一眼」的句子（E2 候选初稿）。
+#:
+#: 这些条件**不是**由程序判定的结论：表达式统一写成 ``manual_review``，界面上与草稿里都
+#: 标成「机器初稿」。存在的理由只有一个——候选阶段的规则抽取只认研发费用那两种句式，
+#: 政府规范性文件几乎不命中，链路会停在「抽取失败」；有了它，审核员至少能拿到带原句的
+#: 待办，而不是一页空候选。
+_FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("适用期间", re.compile(r"有效期|施行|自.{2,12}起|期限")),
+    ("适用主体", re.compile(r"适用于|适用范围|支持对象|面向.{0,12}(企业|单位|机构)")),
+    ("金额或比例门槛", re.compile(r"不超过|不低于|万元|占比")),
+    # 目的句：政府文件几乎都以「为推动/为深入贯彻…」开头，它说明这条政策管什么，
+    # 值得审核员先看一眼。
+    ("政策目的", re.compile(r"^为[^。]{6,80}")),
+)
+
+#: 一次最多给几条初稿：三条足够让审核员看到「这句值得核」，多了只是噪音。
+MAX_FALLBACK_CRITERIA = 3
+
+_SENTENCE_SPLIT = re.compile("[。；;\n]")
+
+
+def _fallback_criteria(
+    text: str, source_id: UUID, source_url: str
+) -> list[CriterionInput]:
+    """按句式从正文里挑原句，生成「需人工核查」的初稿条件。
+
+    引文是正文里逐字出现的句子（``quote_hash`` 与之一致），所以它不会变成「编造的依据」；
+    但表达式只写 ``manual_review``，服务端不假装读懂了这条政策。
+    """
+
+    sentences = [part.strip() for part in _SENTENCE_SPLIT.split(text)]
+    picked: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for label, pattern in _FALLBACK_PATTERNS:
+        for sentence in sentences:
+            if len(sentence) < 8 or sentence in seen:
+                continue
+            if pattern.search(sentence):
+                picked.append((label, sentence))
+                seen.add(sentence)
+                break
+
+    if not picked:
+        # 全都没命中（例如通篇是「意见/规划」类文件）：退到「全文要点」——取最长的一句
+        # （至少 40 字，短通知/公告仍然如实失败，不硬凑成一条），
+        # 仍然是逐字原文，只是标题如实写成「全文要点」。至少让审核员有原文可读。
+        candidates = [s for s in sentences if len(s) >= 40]
+        if candidates:
+            picked.append(("全文要点", max(candidates, key=len)))
+
+    criteria: list[CriterionInput] = []
+    for label, sentence in picked[:MAX_FALLBACK_CRITERIA]:
+        criteria.append(
+            CriterionInput(
+                id=uuid5(NAMESPACE_URL, f"{source_id}:{sentence}"),
+                title=f"{label}（机器初稿）",
+                # reviewFinding 在契约里是枚举（none | conflict），不承载说明文字；
+                # 「机器初稿」由标题后缀与候选详情的 extractionMode 表达。
+                review_finding="none",
+                spans=(
+                    SourceSpanCheck(
+                        source_id=source_id,
+                        source_url=source_url,
+                        source_version=CANDIDATE_SOURCE_VERSION,
+                        page=None,
+                        # 引用校验要求「页码或章节」至少有一个才谈得上可定位；政府文件
+                        # 网页正文没有页码，这里统一记成章节「正文」。
+                        section="正文",
+                        quote=sentence,
+                        text_hash=quote_hash(sentence),
+                    ),
+                ),
+                expression={
+                    "op": "manual_review",
+                    "reason": f"{label}：请人工核对原句并写成可判定的条件",
+                },
+            )
+        )
+    return criteria
 
 
 def extract_candidate(
@@ -98,6 +182,35 @@ def extract_candidate(
     )
 
     if not outcome.criteria:
+        # 规则没命中时给「机器初稿」：原句逐字取自正文，表达式一律 manual_review，
+        # 候选落在 pending_review（待人工确认），而不是停在 extraction_failed。
+        fallback = _fallback_criteria(text, candidate_id, source_url)
+        if fallback:
+            pack_texts = {
+                candidate_id: SourceText(id=candidate_id, source_url=source_url, text=text)
+            }
+            packed, findings = pack_criteria(
+                fallback, pack_texts, CANDIDATE_SOURCE_VERSION
+            )
+            if packed:
+                return CandidateExtraction(
+                    status="pending_review",
+                    criteria=[criterion_wire(item) for item in packed],
+                    findings=[finding_wire(item) for item in findings],
+                    extraction={
+                        "mode": "rule_fallback",
+                        "modelVersion": None,
+                        "inputChars": len(text),
+                        "criteriaCount": len(packed),
+                        "findingsCount": len(findings),
+                        "elapsedMs": (usage.elapsed_ms if usage is not None else 0),
+                        "usage": usage_wire,
+                        "fallbackReason": "抽取规则未命中，改为按句式定位原句，全部标记为人工核查。",
+                    },
+                    usage=usage_wire,
+                    tokens_used=tokens_used,
+                    tokens_known=tokens_known,
+                )
         return CandidateExtraction(
             status="extraction_failed",
             extraction={

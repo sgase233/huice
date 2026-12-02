@@ -23,11 +23,11 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 from uuid import UUID
 
-from psycopg import Connection
+from psycopg import Connection, OperationalError
 from psycopg.rows import dict_row
 
 from ..db import Database
@@ -56,6 +56,14 @@ _CANDIDATE_COLUMNS = (
     "submitted_policy_id, submitted_version, submitted_at, discarded_at, expired_at, "
     "discard_reason, created_at, updated_at"
 )
+
+
+class _RunNotAdoptable(Exception):
+    """受理行已不是 queued：迟到的子进程必须原地停下，不得改写终态。"""
+
+    def __init__(self, run_id: UUID) -> None:
+        super().__init__(f"run {run_id} is not adoptable")
+        self.run_id = run_id
 
 
 class DiscoveryRepository:
@@ -119,6 +127,76 @@ class DiscoveryRepository:
         )
 
     # ------------------------------------------------------------- 运行记录
+
+    def discovery_lock_held(self) -> bool:
+        """库层运行锁是否被某个进程持有（与 runner 的 ``pg_try_advisory_lock`` 同一个键）。
+
+        用来区分「真的有一轮在跑」与「进程被杀、留下了一条 running 记录」：后者不该把手动
+        入口堵死——runner 下一轮持锁时会把它收成失败，但在那之前用户什么也做不了。
+        ``hashtext`` 返回 int4，转 bigint 时负数按无符号补码看，故这里把键还原成
+        ``pg_locks`` 的 classid/objid 两段再比。
+        """
+
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                WITH k AS (SELECT hashtext('huice.discovery')::bigint AS v)
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks, k
+                    WHERE pg_locks.locktype = 'advisory'
+                      AND pg_locks.granted
+                      -- int4 的键只占低 32 位：负数按补码落在 objid，高位补 0xFFFFFFFF。
+                      AND pg_locks.classid::bigint = CASE WHEN k.v < 0 THEN 4294967295 ELSE 0 END
+                      AND pg_locks.objid::bigint = (k.v & 4294967295)
+                ) AS held
+                """
+            ).fetchone()
+        return bool(row["held"] if isinstance(row, dict) else row[0])
+
+    def claim_manual_trigger(self, *, window_seconds: int) -> datetime | None:
+        """原子地抢占一次手动触发的受理名额；窗口内已被抢占则返回 ``None``。
+
+        受理是「先答应、后运行」：子进程要过一会儿才写运行行，仅查运行记录挡不住并发
+        双击（M2 在 #87 复审 P2）。这里用一条带条件的 UPDATE 把受理时刻写进配置行，
+        数据库行锁天然把并发请求串起来——抢到的返回时间戳，没抢到的返回空。
+        """
+
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "UPDATE discovery_settings SET manual_trigger_at = now() "
+                "WHERE id = 1 AND (manual_trigger_at IS NULL "
+                "                  OR manual_trigger_at < now() - make_interval(secs => %s)) "
+                "RETURNING manual_trigger_at",
+                (window_seconds,),
+            )
+            row = cur.fetchone()
+        return row["manual_trigger_at"] if row else None
+
+    def manual_trigger_at(self) -> datetime | None:
+        """最近一次手动触发的受理时刻（上限频剩余秒数用）。"""
+
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT manual_trigger_at FROM discovery_settings WHERE id = 1")
+            row = cur.fetchone()
+        return row["manual_trigger_at"] if row else None
+
+    def latest_run(self, *, trigger: str | None = None) -> dict[str, Any] | None:
+        """最近一条运行记录（可按触发方式过滤）。
+
+        「立即抓取」用它判断两件事：有没有正在跑的运行（``status='running'``），以及
+        上一次人工触发是什么时候（限频用 ``trigger='api'`` 查）。查询走
+        ``(started_at, id)`` 倒序，与 ``list_runs`` 的排序一致。
+        """
+
+        where = "WHERE trigger = %s" if trigger else ""
+        params: tuple[Any, ...] = (trigger,) if trigger else ()
+        with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT {_RUN_COLUMNS} FROM discovery_run {where} "
+                "ORDER BY started_at DESC, id DESC LIMIT 1",
+                params,
+            )
+            return cur.fetchone()
 
     def list_runs(self, *, cursor: str | None, limit: int) -> dict[str, Any]:
         fingerprint = "runs"
@@ -256,13 +334,139 @@ class DiscoveryRepository:
         late_by_seconds: int | None,
     ) -> None:
         with conn.cursor() as cur:
+            # 手动触发在受理时已落过一行 queued：这里就地改成 running，保持同一个 id，
+            # 202 才能一直追踪到结果（#87 复审 P1）。
+            # 只接管**仍然是 queued** 的行：如果它已经被超时回收成 failed/never_started，
+            # 迟到的子进程必须停下来，而不是把终态改回 running（#87 复审 P2）。
             cur.execute(
                 "INSERT INTO discovery_run (id, trigger, started_at, status, late_by_seconds) "
-                "VALUES (%s, %s, %s, 'running', %s)",
+                "VALUES (%s, %s, %s, 'running', %s) ON CONFLICT (id) DO NOTHING",
                 (run_id, trigger, started_at, late_by_seconds),
             )
+            if cur.rowcount == 0:
+                cur.execute(
+                    "UPDATE discovery_run SET status = 'running', late_by_seconds = %s "
+                    "WHERE id = %s AND status = 'queued' RETURNING id",
+                    (late_by_seconds, run_id),
+                )
+                if cur.fetchone() is None:
+                    # 已被回收/已被别人接管：本轮不跑，不改任何终态。
+                    raise _RunNotAdoptable(run_id)
             cur.execute(
                 "UPDATE discovery_settings SET next_run_at = %s WHERE id = 1", (next_run_at,)
+            )
+
+    def queue_run(self, *, run_id: UUID, trigger: str, accepted_at: datetime) -> None:
+        """受理「立即抓取」时先落一行 queued，让 202 有据可查。
+
+        ``started_at`` 先记受理时刻：子进程真正开跑时会把它改成自己的开始时间；
+        始终没跑起来（抢不到锁）时，这行会被收成 failed/lock_lost。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO discovery_run (id, trigger, started_at, status) "
+                "VALUES (%s, %s, %s, 'queued')",
+                (run_id, trigger, accepted_at),
+            )
+
+    def mark_run_skipped(self, *, run_id: UUID, reason: str, finished_at: datetime) -> None:
+        """把「受理了但没跑成」的那行收成 failed + 具体原因（目前只用于 lock_lost）。"""
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_run SET status = 'failed', terminal_reason = %s, "
+                "finished_at = %s WHERE id = %s AND status = 'queued'",
+                (reason, finished_at, run_id),
+            )
+
+    #: 崩溃的 running 行至少「安静」这么久才进入回收候选：给刚启动的一轮留余地。
+    CRASHED_RUN_MIN_AGE_SECONDS = 60
+
+    def recover_crashed_running(self, *, now: datetime) -> int:
+        """把「进程已死、行还停在 running」的记录收成终态（failed/lock_lost）。
+
+        分三步，关键是**检查与更新在同一把锁内完成**：
+
+        1. **无锁预检**：锁被持有 → 有进程在跑，直接返回，一个字节都不改；
+        2. **无锁预查**：没有「安静超过 60 秒」的 running 行 → 什么都不做，**不碰锁**
+           （绝大多数轮询走这条，不会与定时器/手工运行抢锁）；
+        3. **持锁复核并更新**：真的去 `pg_try_advisory_lock` 同一把运行锁，抢到才更新，
+           更新完立刻解锁。这消除了「检查到更新之间 runner 恰好接管」的窗口——上一版
+           只读探测留下的正是这个窗口（M2 在 #87 复审 P1）。
+
+        与 runner 的配合：runner 对**手动受理**带值重试（``_take_lock_with_retry``），
+        恢复操作这几十毫秒的持锁不会让刚受理的任务被判成 lock_lost。
+        """
+
+        if self.discovery_lock_held():
+            return 0
+
+        cutoff = now - timedelta(seconds=self.CRASHED_RUN_MIN_AGE_SECONDS)
+        try:
+            with self._db.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT count(*) FROM discovery_run "
+                    "WHERE status = 'running' AND started_at < %s",
+                    (cutoff,),
+                )
+                if cur.fetchone()[0] == 0:
+                    return 0
+
+            with self._db.dedicated_connection() as conn:
+                taken = conn.execute(
+                    "SELECT pg_try_advisory_lock(hashtext('huice.discovery'))"
+                ).fetchone()[0]
+                if not taken:
+                    return 0
+                try:
+                    cursor = conn.execute(
+                        "UPDATE discovery_run SET status = 'failed', "
+                        "terminal_reason = 'lock_lost', finished_at = %s "
+                        "WHERE status = 'running'",
+                        (now,),
+                    )
+                    return cursor.rowcount
+                finally:
+                    conn.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+        except OperationalError:
+            return 0
+
+    def close_stale_queued(self, *, now: datetime, older_than_seconds: int = 600) -> int:
+        """把长期停在 queued 的受理行收成终态（进程崩了、或根本没起来）。
+
+        每次受理与每轮运行开头都会扫一遍：用户拿着 202 的 runId 总能等到一个终态，
+        而不是永远看不到结果（M2 在 #87 复审 P1）。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_run SET status = 'failed', "
+                "terminal_reason = 'never_started', finished_at = %s "
+                "WHERE status = 'queued' AND started_at < %s - make_interval(secs => %s)",
+                (now, now, older_than_seconds),
+            )
+            return cur.rowcount
+
+    def drop_queued_run(self, *, run_id: UUID) -> None:
+        """启动器直接失败（例如无法 fork）时把这行删掉：它代表的那次运行从未存在过。"""
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM discovery_run WHERE id = %s AND status = 'queued'", (run_id,)
+            )
+
+    def release_manual_trigger(self, *, claimed_at: datetime) -> None:
+        """启动失败时归还限频名额：只在当前值仍是我们占的那一次时才回收。
+
+        条件写进 WHERE，避免并发情况下把别人刚占的名额退掉（#87 复审 P2）。
+        """
+
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE discovery_settings SET manual_trigger_at = NULL "
+                "WHERE id = 1 AND manual_trigger_at = %s",
+                (claimed_at,),
             )
 
     def finish_run(

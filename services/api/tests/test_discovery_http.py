@@ -28,10 +28,12 @@ from app import auth as auth_tools
 from app.main import create_app
 from db_support import query_all, query_one
 from discovery_support import (
+    ARTICLE_URL,
     BODY,
     EmptyLlm,
     FakeFetcher,
     FakeLlm,
+    LIST_PAGE,
     LIST_URL,
     article_pages,
     configure,
@@ -978,7 +980,19 @@ def test_submit_refuses_candidates_with_unconfirmed_metadata(
 def test_submit_refuses_a_candidate_whose_extraction_failed(
     app_db, reviewer, database_url_schema
 ):
-    _seed_run(app_db, llm=EmptyLlm())
+    # 正文里没有任何可定位句式，才真的落 extraction_failed；有句式时会给机器初稿。
+    configure(app_db.state.discovery)
+    bare_url = "https://www.gov.cn/zhengce/content/2026-11/12/content_bare.htm"
+    bare = page(bare_url, "某某委员会公告\n经研究，现将有关事项公布如下。\n各有关单位按照既有要求办理，具体安排另行公布。\n本公告未尽事宜，按照国家和本市有关规定执行。\n特此通知。\n")
+    list_page = page(
+        LIST_URL, "政策文件列表", markup=f'<html><body><a href="{bare_url}">公告</a></body></html>'
+    )
+    make_runner(
+        app_db.state.db,
+        app_db.state.discovery,
+        FakeFetcher({LIST_URL: list_page, bare_url: bare}),
+        llm=EmptyLlm(),
+    ).run(trigger="timer")
     [candidate] = _candidates(database_url_schema)
 
     response = _submit(reviewer, candidate["id"], candidate["revision"])
@@ -1093,3 +1107,100 @@ def test_candidate_list_without_status_includes_terminal_states(app_db, reviewer
         "/api/v1/admin/policy-candidates", params={"status": "submitted"}
     )
     assert [item["id"] for item in only.json()["items"]] == [submitted["id"]]
+
+
+def test_a_machine_draft_candidate_exposes_its_extraction_mode(
+    app_db, reviewer, database_url_schema
+):
+    """机器初稿要能被前端稳定识别：详情直接给 extractionMode，不用解析标题。"""
+
+    _seed_run(app_db, llm=EmptyLlm())
+    [candidate] = _candidates(database_url_schema)
+
+    response = reviewer["client"].get(f"/api/v1/admin/policy-candidates/{candidate['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["extractionMode"] == "rule_fallback"
+
+
+def test_polling_the_run_list_recovers_a_stale_queued_run(
+    app_db, reviewer, database_url_schema
+):
+    """只轮询运行记录、不再触发抓取，也要能看到终态（#87 复审 P1）。"""
+
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    now = datetime.now(timezone.utc)
+    run_id = uuid4()
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=now - timedelta(minutes=20)
+    )
+
+    response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "never_started")
+
+
+def test_polling_recovers_a_crashed_running_run(app_db, reviewer, database_url_schema):
+    """子进程接管后崩溃（没人持锁）：只轮询运行记录也能看到终态（#87 复审 P1）。"""
+
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    run_id = uuid4()
+    # 受理于 5 分钟前：超过「安静 60 秒」的阈值，才属于可回收的崩溃行。
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc) - timedelta(minutes=5)
+    )
+    # 把它推到 running（模拟子进程已接管），然后「进程崩掉」——没有任何人持锁。
+    with psycopg.connect(database_url_schema) as conn:
+        conn.execute(
+            "UPDATE discovery_run SET status = 'running' WHERE id = %s", (run_id,)
+        )
+
+    response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("failed", "lock_lost")
+
+
+def test_polling_does_not_touch_a_run_whose_lock_is_held(
+    app_db, reviewer, database_url_schema
+):
+    """正常运行仍持锁时，轮询不能把它误判成失败（#87 复审 P1 的第二条验收）。"""
+
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    run_id = uuid4()
+    app_db.state.discovery.queue_run(
+        run_id=run_id, trigger="api", accepted_at=datetime.now(timezone.utc) - timedelta(minutes=5)
+    )
+    with psycopg.connect(database_url_schema) as conn:
+        conn.execute("UPDATE discovery_run SET status = 'running' WHERE id = %s", (run_id,))
+    with psycopg.connect(database_url_schema, autocommit=True) as holder:
+        holder.execute("SELECT pg_try_advisory_lock(hashtext('huice.discovery'))")
+        try:
+            response = reviewer["client"].get("/api/v1/admin/discovery/runs")
+        finally:
+            holder.execute("SELECT pg_advisory_unlock(hashtext('huice.discovery'))")
+
+    assert response.status_code == 200
+    row = query_one(
+        database_url_schema,
+        "SELECT status, terminal_reason FROM discovery_run WHERE id = %s",
+        (run_id,),
+    )
+    assert row == ("running", None)

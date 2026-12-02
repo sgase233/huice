@@ -37,7 +37,7 @@ from psycopg import Connection, OperationalError
 from psycopg.errors import UniqueViolation
 
 from ..db import Database
-from ..integrations.discovery import DiscoveryRepository
+from ..integrations.discovery import DiscoveryRepository, _RunNotAdoptable
 from .extraction import CODE_BODY_EMPTY, CODE_NO_CRITERIA, CandidateExtraction, extract_candidate
 from .fetch import (
     MAX_CANDIDATES_PER_RUN,
@@ -133,16 +133,39 @@ class DiscoveryRunner:
 
     # ------------------------------------------------------------------ 入口
 
-    def run(self, trigger: str = "cli", *, force: bool = False) -> DiscoveryOutcome:
-        """按配置判断是否该跑；该跑就持锁跑完一轮并写运行记录。"""
+    def run(
+        self,
+        trigger: str = "cli",
+        *,
+        force: bool = False,
+        run_id: UUID | None = None,
+    ) -> DiscoveryOutcome:
+        """按配置判断是否该跑；该跑就持锁跑完一轮并写运行记录。
+
+        ``run_id`` 由「立即抓取」的受理方给出：那一行已经在库里（status=queued），
+        拿到锁就把它改成 running 继续跑，拿不到锁就收成 failed/lock_lost——这样接口
+        返回的 202 总能追到自己的结果（M2 在 #87 复审 P1）。
+        """
+
+        # 先收尸：长期停在 queued 的受理行（进程崩了、或根本没起来）要有终态。
+        self._repository.close_stale_queued(now=self._now())
 
         settings = self._repository.get_settings()
         if not settings["enabled"]:
+            if run_id is not None:
+                # 受理之后才被关闭：这一行必须收成终态，不能永远 queued（#87 复审 P1）。
+                self._repository.mark_run_skipped(
+                    run_id=run_id, reason="never_started", finished_at=self._now()
+                )
             return DiscoveryOutcome(ran=False, reason="disabled", detail="后台未启用自动发现。")
 
         now = self._now()
         next_run_at = settings["next_run_at"]
         if not force and next_run_at is not None and now < next_run_at:
+            if run_id is not None:
+                self._repository.mark_run_skipped(
+                    run_id=run_id, reason="never_started", finished_at=now
+                )
             return DiscoveryOutcome(
                 ran=False,
                 reason="not_due",
@@ -157,22 +180,107 @@ class DiscoveryRunner:
 
         try:
             with self._db.dedicated_connection() as conn:
-                if not self._take_lock(conn):
+                taken = self._take_lock(conn)
+                if not taken:
+                    # 读取运行列表时的「恢复」会短暂持有同一把锁（几十毫秒）。三种触发方式
+                    # 都可能撞上它：timer、CLI、手动受理。统一做有界重试，避免一次刷新
+                    # 白跳一轮定时运行，也避免手动任务被判成 lock_lost（#87 复审 P2）。
+                    taken = self._take_lock_with_retry(conn)
+                if not taken:
+                    if run_id is not None:
+                        # 确实有另一轮在跑：把受理时那行收成「已跳过」。
+                        self._repository.mark_run_skipped(
+                            run_id=run_id, reason="lock_lost", finished_at=now
+                        )
                     return DiscoveryOutcome(
                         ran=False, reason="locked", detail="另一个发现运行正在进行，本轮跳过。"
                     )
+
+                # 拿到锁后**重新读一遍配置**：
+                # - 「有没有被关掉」对所有运行都复核——手动受理是 force，但用户在等锁
+                #   期间关掉发现，就不该再按旧配置抓一轮（M2 在 #87 复审 P2）；
+                # - 「是否已到期」只对非 force 复核——两个同时到期的 timer 会一前一后各跑
+                #   一轮，第二轮还会把第一轮刚产生的候选轮换过期（M2 在 #87 复审 P1）。
+                fresh = self._repository.get_settings()
+                if not fresh["enabled"]:
+                    if run_id is not None:
+                        self._repository.mark_run_skipped(
+                            run_id=run_id,
+                            reason="never_started",
+                            finished_at=self._now(),
+                        )
+                    return DiscoveryOutcome(
+                        ran=False, reason="disabled", detail="后台未启用自动发现。"
+                    )
+
+                fresh_next = fresh["next_run_at"]
+                now = self._now()
+                if not force and fresh_next is not None and now < fresh_next:
+                    if run_id is not None:
+                        self._repository.mark_run_skipped(
+                            run_id=run_id, reason="never_started", finished_at=now
+                        )
+                    return DiscoveryOutcome(
+                        ran=False,
+                        reason="not_due",
+                        detail=(
+                            "等锁期间上一轮已结束并把下一次计划时间推进到 "
+                            f"{fresh_next.isoformat()}，本轮不再重复执行。"
+                        ),
+                    )
+                settings = fresh
+                late_by = (
+                    int((now - fresh_next).total_seconds())
+                    if fresh_next is not None and now > fresh_next
+                    else None
+                )
+
                 try:
                     return self._run_locked(
-                        conn, settings=settings, trigger=trigger, now=now, late_by=late_by
+                        conn,
+                        settings=settings,
+                        trigger=trigger,
+                        now=now,
+                        late_by=late_by,
+                        run_id=run_id,
                     )
                 finally:
                     self._release_lock(conn)
+        except _RunNotAdoptable:
+            # 受理行已被超时回收（或已被别的进程接管）：本轮原地停下，
+            # 不改终态、也不产生任何抓取副作用（#87 复审 P2）。
+            logger.warning("受理的运行已结束，本轮不再执行 run=%s", run_id)
+            return DiscoveryOutcome(
+                ran=False,
+                reason="queued_lost",
+                detail="这次受理的运行已被结束（超时回收或已由其它进程接管），本轮不再执行。",
+            )
         except OperationalError as exc:
-            # 连专用连接都开不起来：本轮一个字节都没写。
+            # 连专用连接都开不起来：本轮一个字节都没写；受理行也收成终态。
             logger.warning("发现运行无法建立可用的数据库连接：%s", type(exc).__name__)
+            if run_id is not None:
+                try:
+                    self._repository.mark_run_skipped(
+                        run_id=run_id, reason="never_started", finished_at=self._now()
+                    )
+                except OperationalError:
+                    # 数据库还是不可用：留给下一次运行开头的超时回收。
+                    logger.debug("受理行回收失败，留给超时回收")
             return DiscoveryOutcome(ran=False, reason="lock_lost", detail="数据库连接不可用。")
 
     # ------------------------------------------------------------------ 锁
+
+    #: 拿锁的有界重试：恢复操作的临界区只有几十毫秒，20 × 50ms 足够错开；
+    #: 真有一轮在跑时重试会耗尽，仍然不叠跑。
+    LOCK_RETRY_ATTEMPTS = 20
+    LOCK_RETRY_DELAY_SECONDS = 0.05
+
+    def _take_lock_with_retry(self, conn: Connection) -> bool:
+        for _ in range(self.LOCK_RETRY_ATTEMPTS):
+            time.sleep(self.LOCK_RETRY_DELAY_SECONDS)
+            if self._take_lock(conn):
+                return True
+        return False
 
     def _take_lock(self, conn: Connection) -> bool:
         return bool(conn.execute(LOCK_SQL).fetchone()[0])
@@ -194,8 +302,9 @@ class DiscoveryRunner:
         trigger: str,
         now: datetime,
         late_by: int | None,
+        run_id: UUID | None = None,
     ) -> DiscoveryOutcome:
-        run_id = uuid4()
+        run_id = run_id or uuid4()
         source_urls = list(settings["source_urls"] or [])
         interval = timedelta(minutes=int(settings["interval_minutes"]))
 

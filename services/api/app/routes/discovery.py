@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Query, Request, Response
@@ -60,6 +60,7 @@ from ..schemas import (
     Criterion,
     DiscoveryLimits,
     DiscoveryRun,
+    DiscoveryRunAcceptance,
     DiscoveryRunList,
     DiscoverySettings,
     DiscoverySettingsUpdate,
@@ -181,9 +182,96 @@ def list_discovery_runs(
     limit: int = Query(default=20, ge=1, le=50),
 ) -> DiscoveryRunList:
     require_reviewer_read(request)
+    # 用户可能只在页面上轮询运行记录：读之前先按 10 分钟阈值回收陈旧 queued 行，
+    # 否则子进程崩了就再也没有触发点（#87 复审 P1）。
+    request.app.state.discovery.close_stale_queued(now=datetime.now(timezone.utc))
+    # running 行只按时间判断不了：先抢与 runner 同一把运行锁，抢得到才说明没有进程在跑。
+    request.app.state.discovery.recover_crashed_running(now=datetime.now(timezone.utc))
     page = request.app.state.discovery.list_runs(cursor=cursor, limit=limit)
     return DiscoveryRunList(
         items=[_run_of(row) for row in page["items"]], next_cursor=page["next_cursor"]
+    )
+
+
+#: 两次「立即抓取」之间的最小间隔：连续点击会把政府站点与本机资源一起压垮。
+MANUAL_TRIGGER_MIN_INTERVAL_SECONDS = 600
+
+#: 一条 running 记录超过这个时长、且库层运行锁没被持有，就当作「进程被杀留下的陈旧行」，
+#: 不再挡手动入口；runner 下一轮持锁时会把它收成 failed/lock_lost。
+STALE_RUN_GRACE_SECONDS = 120
+
+
+@router.post(
+    "/discovery/runs",
+    status_code=202,
+    response_model=DiscoveryRunAcceptance,
+    operation_id="startDiscoveryRun",
+    summary="DISC-09",
+)
+def start_discovery_run(request: Request) -> DiscoveryRunAcceptance:
+    """立即抓取：拉起一次强制运行，不等结果（进度看 DISC-03 的运行记录）。
+
+    前置三条：审核员写权限（含 CSRF）、发现功能已启用、当前没有运行在跑；再加一条限频。
+    运行本身在子进程里跑，与定时器共用库层 advisory lock，所以不会叠跑。
+    """
+
+    require_reviewer_write(request)
+    discovery = request.app.state.discovery
+    settings_row = discovery.get_settings()
+    if not settings_row["enabled"]:
+        raise ApiProblem(409, "DISCOVERY_DISABLED", "政策发现当前未启用，请先启用再抓取。")
+
+    now = datetime.now(timezone.utc)
+    # 受理前先收尸：上次受理后进程没起来的行要留终态，用户按 runId 才等得到结果。
+    discovery.close_stale_queued(now=now)
+    latest = discovery.latest_run()
+    if latest is not None and latest["status"] == "running":
+        # running 记录有两种来源：真的在跑（库层运行锁被持有），或者进程被杀留下的陈旧行。
+        # 后者不该把手动入口堵死——但如果它刚写下不久，先按「在跑」处理，避免和正在
+        # 启动的那一轮抢锁（M2 在 #87 复审 P1）。
+        age = (now - latest["started_at"]).total_seconds()
+        stale = age > STALE_RUN_GRACE_SECONDS and not discovery.discovery_lock_held()
+        if not stale:
+            raise ApiProblem(409, "RUN_IN_PROGRESS", "已有一轮抓取正在运行，请等待它结束。")
+
+    # 受理名额用一条带条件的 UPDATE 抢占：并发双击只有一个能拿到 202（P2）。
+    claimed = discovery.claim_manual_trigger(
+        window_seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS
+    )
+    if claimed is None:
+        last = discovery.manual_trigger_at() or now
+        elapsed = (now - last).total_seconds()
+        retry_after = max(1, int(MANUAL_TRIGGER_MIN_INTERVAL_SECONDS - elapsed) + 1)
+        raise ApiProblem(
+            429,
+            "RATE_LIMITED",
+            "手动抓取过于频繁，请稍后再试。",
+            {"retryAfterSeconds": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    # 受理时先落一行 queued：子进程要么把它改成 running 跑完，要么因抢不到锁收成
+    # failed/lock_lost。202 带 runId，前端按它轮询，不会把定时器那轮当成自己的结果。
+    run_id = uuid4()
+    discovery.queue_run(run_id=run_id, trigger="api", accepted_at=claimed)
+    try:
+        request.app.state.discovery_launcher(run_id)
+    except Exception:  # noqa: BLE001 - 启动器失败原因不外泄（可能含路径）
+        # 进程没起来：归还名额、删掉这行 queued，让用户能立刻重试（#87 复审 P2）。
+        discovery.release_manual_trigger(claimed_at=claimed)
+        discovery.drop_queued_run(run_id=run_id)
+        logger.warning("立即抓取未能启动子进程 run=%s", run_id)
+        raise ApiProblem(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "抓取进程未能启动，请稍后重试。",
+        ) from None
+
+    return DiscoveryRunAcceptance(
+        run_id=run_id,
+        status="started",
+        trigger="api",
+        next_allowed_at=claimed + timedelta(seconds=MANUAL_TRIGGER_MIN_INTERVAL_SECONDS),
     )
 
 
@@ -590,6 +678,9 @@ def _candidate_detail(row: dict[str, Any]) -> CandidateDetail:
     extraction = row["extraction"] or {}
     usage = extraction.get("usage")
     notes = [_attachment_finding(row)]
+    extraction_mode = (
+        "rule_fallback" if (extraction or {}).get("mode") == "rule_fallback" else None
+    )
     return CandidateDetail(
         id=row["id"],
         run_id=row["run_id"],
@@ -611,6 +702,7 @@ def _candidate_detail(row: dict[str, Any]) -> CandidateDetail:
         ],
         usage=ModelUsage.model_validate(usage) if usage else None,
         duplicate_of=row["duplicate_of"],
+        extraction_mode=extraction_mode,
         suspected_duplicate_of=row["suspected_duplicate_of"],
         suspected_duplicate_source_url=row.get("suspected_duplicate_source_url"),
         existing_policy_id=row["existing_policy_id"],

@@ -48,6 +48,7 @@ E2_OPERATIONS = {
     ("get", "/admin/discovery/settings"): "getDiscoverySettings",
     ("put", "/admin/discovery/settings"): "updateDiscoverySettings",
     ("get", "/admin/discovery/runs"): "listDiscoveryRuns",
+    ("post", "/admin/discovery/runs"): "startDiscoveryRun",
     ("get", "/admin/policy-candidates"): "listPolicyCandidates",
     ("get", "/admin/policy-candidates/{candidateId}"): "getPolicyCandidate",
     ("patch", "/admin/policy-candidates/{candidateId}"): "updatePolicyCandidate",

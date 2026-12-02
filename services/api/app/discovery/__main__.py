@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from uuid import UUID
 
 from ..config import ConfigError, Settings, cursor_secret
 from ..db import Database
@@ -29,9 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.discovery", description="政策发现 CLI")
     parser.add_argument(
         "--trigger",
-        choices=("timer", "cli"),
+        choices=("timer", "cli", "api"),
         default="cli",
-        help="记进运行记录的触发方式（timer = systemd 定时；cli = 人工执行）",
+        help=(
+            "记进运行记录的触发方式（timer = systemd 定时；cli = 人工执行；"
+            "api = 后台「立即抓取」拉起）"
+        ),
     )
     parser.add_argument(
         "--force",
@@ -39,6 +43,11 @@ def main(argv: list[str] | None = None) -> int:
         help="忽略 nextRunAt 立即运行一轮；不会改变已排定的周期",
     )
     parser.add_argument("--json", action="store_true", help="以一行 JSON 输出结果")
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="「立即抓取」受理时已落库的 queued 运行 id；给出时就地更新这一行",
+    )
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -58,7 +67,14 @@ def main(argv: list[str] | None = None) -> int:
             llm=build_llm_client(settings),
             model_version=settings.deepseek_model or None,
         )
-        outcome = runner.run(args.trigger, force=args.force)
+        run_id = None
+        if args.run_id:
+            try:
+                run_id = UUID(args.run_id)
+            except ValueError:
+                print("发现运行未启动：--run-id 必须是 UUID", file=sys.stderr)
+                return 2
+        outcome = runner.run(args.trigger, force=args.force, run_id=run_id)
     finally:
         database.close()
 

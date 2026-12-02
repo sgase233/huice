@@ -39,6 +39,7 @@ E2_COMPONENTS = {
     "DiscoverySourceStatus",
     "DiscoveryRun",
     "DiscoveryRunList",
+    "DiscoveryRunAcceptance",
     "CandidateMetadata",
     "CandidateSummary",
     "CandidateList",
@@ -82,7 +83,7 @@ def served() -> dict:
 def test_draft_validator_passes():
     counts, errors = _load_checker().check()
     assert errors == [], "草案校验未通过：\n" + "\n".join(errors)
-    assert counts["operations"] == 8
+    assert counts["operations"] == 9
     assert counts["error_codes"] >= 10
 
 
@@ -224,5 +225,10 @@ def test_write_operations_require_if_match(draft):
                 for item in declared.get("parameters") or []
                 if isinstance(item, dict)
             ]
+            if (method, path) == ("post", "/admin/discovery/runs"):
+                # DISC-09 没有请求体也没有目标对象：它的并发保护是运行锁与限频，
+                # 不是 If-Match/428，硬要求这两样等于承诺服务端不会给出的响应。
+                assert "IfMatch" not in " ".join(refs)
+                continue
             assert any(ref.endswith("/IfMatch") for ref in refs), f"{method} {path} 缺 If-Match"
             assert "428" in declared["responses"], f"{method} {path} 缺 428"

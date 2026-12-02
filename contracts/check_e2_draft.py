@@ -12,7 +12,8 @@
 2. ``$ref`` 可解析（含跨文件指向 openapi.yaml），外链只允许这两种目标；
 3. 权限：每个操作都有 ``x-e1-gate``（local/restricted 两种模式），读操作给审核员会话或
    只读 Bearer、写操作只给会话，没有任何操作把 DemoSession 写进 security（门禁是外层的事）；
-4. 条件写：四条写操作都声明 428/400 与 409，提交额外声明 422；错误码表唯一、状态码合法，
+4. 条件写：带请求体的写操作声明 428/400/422 与 409；无请求体的写操作（DISC-09）只要求 409；
+   错误码表唯一、状态码合法，
    且草案里出现的 E2 专有码都在表里登记（防止「正文提了、表里没有」）；
 5. 运行时模型：终态码封闭为 8 个、候选状态 5 个、可编辑态 2 个，且状态机转移自洽
    （终态没有出边；extraction_failed 可经补齐条件转回 pending_review）；
@@ -50,13 +51,19 @@ EXPECTED = {
     "getDiscoverySettings": "GET /admin/discovery/settings",
     "updateDiscoverySettings": "PUT /admin/discovery/settings",
     "listDiscoveryRuns": "GET /admin/discovery/runs",
+    "startDiscoveryRun": "POST /admin/discovery/runs",
     "listPolicyCandidates": "GET /admin/policy-candidates",
     "getPolicyCandidate": "GET /admin/policy-candidates/{candidateId}",
     "updatePolicyCandidate": "PATCH /admin/policy-candidates/{candidateId}",
     "submitPolicyCandidate": "POST /admin/policy-candidates/{candidateId}/submit",
     "discardPolicyCandidate": "POST /admin/policy-candidates/{candidateId}/discard",
 }
+#: 没有请求体、也没有 If-Match 的写操作：不存在字段校验 422、畸形请求体 400、
+#: 缺 If-Match 428 这三条拒绝路径，硬写进契约等于承诺服务端不会给出的响应。
+NO_INPUT_WRITES = frozenset({"startDiscoveryRun"})
+
 WRITE_OPERATIONS = (
+    "startDiscoveryRun",
     "updateDiscoverySettings",
     "updatePolicyCandidate",
     "submitPolicyCandidate",
@@ -71,6 +78,7 @@ TERMINAL_REASONS = {
     "oversize",
     "timeout",
     "lock_lost",
+    "never_started",
 }
 CANDIDATE_STATES = {
     "pending_review",
@@ -82,6 +90,8 @@ CANDIDATE_STATES = {
 EDITABLE_STATES = {"pending_review", "extraction_failed"}
 #: 草案正文里只属于 E2 的错误码；它们必须出现在 x-e2-errors 表里。
 E2_ONLY_CODES = {
+    "DISCOVERY_DISABLED",
+    "RUN_IN_PROGRESS",
     "CANDIDATE_NOT_FOUND",
     "CANDIDATE_STATE_CONFLICT",
     "IDEMPOTENCY_KEY_REUSED",
@@ -211,18 +221,29 @@ def check(draft_path: Path = DRAFT, base_path: Path = BASE) -> tuple[dict, list[
                     f"{oid} 是读操作，security 应为 UserSession 或 AdminBearer，实际 {schemes}"
                 )
 
+    # 3.5 请求体：写了 requestBody 就必须有 content（空壳 body 生成不出可用客户端）
+    for oid, key in ops.items():
+        body = key["op"].get("requestBody")
+        if body is None:
+            continue
+        if not isinstance(body.get("content"), dict) or not body["content"]:
+            errors.append(f"{oid} 声明了 requestBody 却没有 content；无请求体就整段删掉")
+
     # 4. 条件写与错误码
     for oid in WRITE_OPERATIONS:
         key = ops.get(oid)
         if not key:
             continue
         responses = key["op"].get("responses") or {}
-        for status in ("400", "409", "428"):
-            if status not in responses:
-                errors.append(f"{oid} 是条件写操作，必须声明 {status}")
+        if oid not in NO_INPUT_WRITES:
+            for status in ("400", "409", "428"):
+                if status not in responses:
+                    errors.append(f"{oid} 是条件写操作，必须声明 {status}")
+        if "409" not in responses:
+            errors.append(f"{oid} 是写操作，必须声明 409")
         if oid == "submitPolicyCandidate" and "422" not in responses:
             errors.append("submitPolicyCandidate 必须声明 422（缺字段/无条件的拒绝路径）")
-        if oid != "updateDiscoverySettings" and "422" not in responses:
+        if oid not in {"updateDiscoverySettings", *NO_INPUT_WRITES} and "422" not in responses:
             errors.append(f"{oid} 必须声明 422（字段校验）")
 
     table = ((draft.get("x-e2-errors") or {}).get("codes")) or []

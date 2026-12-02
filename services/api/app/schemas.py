@@ -771,7 +771,9 @@ class RunSummaryList(WireModel):
 # 审核员补齐后才能提交。因此这里不能复用 ``PolicyImportMetadata``——那套 schema 里
 # 标题、机关、日期全是必填，拿它当候选模型就只能编造缺失值。
 
-DiscoveryRunStatus = Literal["running", "succeeded", "partial_failed", "failed"]
+DiscoveryRunStatus = Literal[
+    "queued", "running", "succeeded", "partial_failed", "failed"
+]
 DiscoveryTerminalReason = Literal[
     "completed",
     "no_new_policy",
@@ -781,6 +783,7 @@ DiscoveryTerminalReason = Literal[
     "oversize",
     "timeout",
     "lock_lost",
+    "never_started",
 ]
 CandidateStatus = Literal[
     "pending_review", "extraction_failed", "submitted", "discarded", "expired"
@@ -827,6 +830,20 @@ class DiscoverySourceStatus(WireModel):
     article_failures: int = 0
     error_category: str | None = None
     message: str | None = None
+
+
+class DiscoveryRunAcceptance(WireModel):
+    """「立即抓取」已受理：``runId`` 就是这次受理对应运行记录的 id。
+
+    受理时先落一行 ``queued``，子进程要么把它改成 running 继续跑，要么因抢不到锁把它
+    收成 failed/lock_lost——两种情况下 202 都能追到自己的结果（M2 在 #87 复审 P1）。
+    """
+
+    run_id: UUID
+    status: Literal["started"]
+    trigger: Literal["api"]
+    #: 本次触发之后，下一次手动触发最早可行的时刻（限频窗口）。
+    next_allowed_at: AwareDatetime
 
 
 class DiscoveryRun(WireModel):
@@ -933,6 +950,9 @@ class CandidateDetail(WireModel):
     validation_findings: list[ValidationFinding]
     usage: ModelUsage | None
     duplicate_of: UUID | None
+    #: 候选的初始抽取来源：``rule_fallback`` 表示规则没命中、由句式兜底生成的「机器初稿」；
+    #: null 表示普通抽取。编辑条件后仍保留这个标记，便于回溯来源（M2 在 #87 复审 P2）。
+    extraction_mode: Literal["rule_fallback"] | None = None
     suspected_duplicate_of: UUID | None
     suspected_duplicate_source_url: str | None
     existing_policy_id: UUID | None

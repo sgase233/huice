@@ -23,6 +23,7 @@ from .errors import TraceIdMiddleware, register_error_handlers
 from .identity import LoginLimiter
 from .integrations.accounts import AccountsRepository
 from .integrations.cache import build_cache
+from .discovery.trigger import spawn_forced_run
 from .integrations.discovery import DiscoveryRepository
 from .integrations.llm import build_llm_client
 from .integrations.obs import build_object_store
@@ -177,6 +178,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.repository = repository
     # 发现候选是独立暂存区：仓储分开，避免「候选写进政策库」在代码里变成顺手的事。
     app.state.discovery = discovery_repository
+    # 「立即抓取」由这里拉起子进程；测试用假启动器替换，不会真的跑抓取。
+    app.state.discovery_launcher = spawn_forced_run
     app.state.accounts = accounts
     # 进程内限流：单 worker 部署够用，重启清零是接受的代价（#54 D1.7）。
     app.state.login_limiter = LoginLimiter()
