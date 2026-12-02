@@ -1151,7 +1151,7 @@ def test_polling_the_run_list_recovers_a_stale_queued_run(
 def test_polling_recovers_a_crashed_running_run(app_db, reviewer, database_url_schema):
     """子进程接管后崩溃（没人持锁）：只轮询运行记录也能看到终态（#87 复审 P1）。"""
 
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
     run_id = uuid4()
@@ -1181,7 +1181,7 @@ def test_polling_does_not_touch_a_run_whose_lock_is_held(
 ):
     """正常运行仍持锁时，轮询不能把它误判成失败（#87 复审 P1 的第二条验收）。"""
 
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
     run_id = uuid4()
