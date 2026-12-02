@@ -74,6 +74,12 @@ MIT 允许使用、复制、修改、合并、发布、再许可与销售，但�
 | typescript | Apache-2.0 |
 | @playwright/test | Apache-2.0 |
 
+**随源码引入的前端组件**（vendored，不进 `package-lock.json`）：
+
+| 组件 | 位置 | 许可证 |
+| --- | --- | --- |
+| EyeTracker（侧栏图标的眼部跟随动效） | `apps/web/src/components/EyeTracker.tsx`，许可全文见同目录 `EyeTracker.LICENSE.txt` | MIT，© 2026 Lorenzo Cabra |
+
 完整列表见 `apps/web/package-lock.json`。
 
 ## 4. 运行时与基础设施
