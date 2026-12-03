@@ -149,7 +149,7 @@ def apply_facts_batch(
     if identity.is_user:
         require_csrf(request, identity)
     else:
-        require_writable_demo(request)
+        require_writable_demo(request, identity)
     idempotency_key = require_idempotency_key(request)
     repository = request.app.state.repository
 

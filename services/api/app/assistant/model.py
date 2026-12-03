@@ -22,7 +22,10 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from decimal import Decimal, InvalidOperation
+
 from ..domain.fact_labels import FACT_LABELS, UNIT_LABELS
+from ..domain.rules import FACT_UNITS
 
 #: 允许模型输出的单位（与 FactUnit 一致）。
 _ALLOWED_UNITS = set(UNIT_LABELS)
@@ -105,6 +108,32 @@ def _parse_json(text: str) -> dict[str, Any]:
     return payload
 
 
+def _canonical_value(key: str, value: Any, unit: str) -> Any:
+    """把模型给的值规范成画像能接受的样子；类型与字段不符就拒绝（退回规则）。
+
+    金额/人数/比例必须是数值（接受数字或数字字符串），布尔必须是 JSON 布尔，
+    代码与日期必须是字符串——这四条与 ``FactValue`` 的口径一致。
+    """
+
+    if unit == "boolean":
+        if not isinstance(value, bool):
+            raise ModelExtractionError("boolean expected")
+        return value
+    if unit in {"CNY", "person", "ratio"}:
+        if isinstance(value, bool):
+            raise ModelExtractionError("number expected")
+        try:
+            number = Decimal(str(value))
+        except (InvalidOperation, ValueError):
+            raise ModelExtractionError("number expected") from None
+        from ..agents.profile import fact_value_text
+
+        return fact_value_text(number, unit=unit)
+    if not isinstance(value, str) or not value.strip():
+        raise ModelExtractionError("text expected")
+    return value
+
+
 def _parse_period(raw: Any) -> tuple[date, date]:
     if not isinstance(raw, dict):
         raise ModelExtractionError("bad period")
@@ -132,12 +161,17 @@ def _validated(payload: dict[str, Any], source: str) -> list[ModelCandidate]:
         value = item.get("value")
         if key not in FACT_LABELS or unit not in _ALLOWED_UNITS:
             raise ModelExtractionError("unknown key or unit")
+        # 单位必须与字段字典一致：人数给 CNY 时就该退回规则，不能生成「30 元」的草稿。
+        expected_unit = FACT_UNITS.get(key)
+        if expected_unit is not None and expected_unit != unit:
+            raise ModelExtractionError("unit mismatch")
         if not isinstance(quote, str) or not quote.strip() or quote not in source:
             # 引文必须逐字可查：模型改写措辞就退回规则层，绝不放行
             raise ModelExtractionError("quote not verbatim")
         start, end = _parse_period(item.get("period"))
         if value is None or value == "":
             raise ModelExtractionError("empty value")
+        value = _canonical_value(key, value, unit)
         result.append(
             ModelCandidate(
                 key=key, value=value, unit=unit, start=start, end=end, quote=quote.strip()

@@ -111,10 +111,23 @@ class AssistantRepository:
         )
 
     def reset_session(self, user_id: UUID) -> None:
-        """新建对话：删会话与它上传的文件文本；**不碰画像**。"""
+        """新建对话：清空消息与上传文本，但**保留一行并换版本**。
+
+        不删行是因为「空会话」也要有版本：删掉后 ``get_session`` 返回 ``None``，重置前后
+        都是 ``None``，正在进行的旧请求就分辨不出「被重置过」（M2 在 #92 复审 P1-3）。
+        换 ``session_id`` 之后，旧请求带的版本对不上，写入被拒。
+        """
 
         with self._db.connection() as conn, conn.transaction():
-            self._execute(conn, "DELETE FROM assistant_session WHERE user_id = %s", (user_id,))
+            self._execute(
+                conn,
+                "INSERT INTO assistant_session (user_id, messages, summary) "
+                "VALUES (%s, '[]'::jsonb, '') "
+                "ON CONFLICT (user_id) DO UPDATE SET "
+                "messages = '[]'::jsonb, summary = '', "
+                "session_id = gen_random_uuid(), updated_at = now()",
+                (user_id,),
+            )
             self._execute(conn, "DELETE FROM assistant_file WHERE user_id = %s", (user_id,))
 
     # ------------------------------------------------------------- 文件
@@ -157,6 +170,27 @@ class AssistantRepository:
                 ),
             )
         return file_id
+
+    def total_chars(self, user_id: UUID) -> int:
+        """会话总量（消息文字 + 上传文件正文）；用于 50,000 字上限。"""
+
+        with self._db.connection() as conn:
+            row = self._fetchone(
+                conn,
+                "SELECT coalesce(sum(char_length(m::text)), 0) AS message_chars "
+                "FROM assistant_session s, jsonb_array_elements(s.messages) m "
+                "WHERE s.user_id = %s",
+                (user_id,),
+            )
+            file_row = self._fetchone(
+                conn,
+                "SELECT coalesce(sum(char_count), 0) AS file_chars "
+                "FROM assistant_file WHERE user_id = %s",
+                (user_id,),
+            )
+        return int(row["message_chars"] if row else 0) + int(
+            file_row["file_chars"] if file_row else 0
+        )
 
     def get_files(self, user_id: UUID, file_ids: list[UUID]) -> list[dict[str, Any]]:
         if not file_ids:

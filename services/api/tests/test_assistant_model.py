@@ -147,3 +147,43 @@ def test_usage_is_kept_when_the_model_answer_is_rejected():
     assert reply.kind == "profile_draft"
     assert reply.usage is not None
     assert reply.usage.input_tokens == 11
+
+def test_a_unit_that_does_not_match_the_field_is_rejected():
+    """人数用 CNY 是非法组合，必须退回规则，而不是生成「30 元」。"""
+
+    payload = json.dumps(
+        {
+            "items": [
+                {
+                    "key": "employeeCountEnd",
+                    "value": "30",
+                    "unit": "CNY",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "2026 年员工人数为 30 人",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    with pytest_raises():
+        extract_with_model(_llm(payload), "2026 年员工人数为 30 人")
+
+
+def test_model_numbers_are_canonicalised_for_the_field_unit():
+    payload = json.dumps(
+        {
+            "items": [
+                {
+                    "key": "employeeCountEnd",
+                    "value": 30,
+                    "unit": "person",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "2026 年员工人数为 30 人",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    extraction = extract_with_model(_llm(payload), "2026 年员工人数为 30 人")
+
+    assert extraction.candidates[0].value == "30"

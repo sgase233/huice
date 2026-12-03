@@ -51,6 +51,11 @@ class StubAssistant:
     def record_usage(self, **row):
         self.usage_rows.append(row)
 
+    def total_chars(self, user_id):
+        return sum(len(item.get("text", "")) for item in self.messages) + sum(
+            item["char_count"] for item in self.files.values()
+        )
+
     def save_file(self, user_id, *, name, kind, text, page_count, pages=None, expected_session_id=None):
         from app.integrations.assistant import SessionStale
 
@@ -515,3 +520,26 @@ def test_a_full_session_is_reported_as_session_full(app, assistant):
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "SESSION_FULL"
+
+def test_a_demo_identity_cannot_use_the_assistant(app, assistant):
+    """E4 只接受登录账号：demo 身份没有 user_id，不能进账号存储路径。"""
+
+    import time
+
+    from app.security import issue_demo_session
+    from support import DEMO_SESSION_SECRET
+
+    client = TestClient(app, headers={"Origin": ORIGIN})
+    client.cookies.set(
+        "huice_demo_session",
+        issue_demo_session(DEMO_SESSION_SECRET, expires_at=int(time.time()) + 3600),
+        path="/api",
+    )
+
+    response = client.post(
+        "/api/v1/assistant/messages",
+        json={"clientMessageId": "c1", "text": "研发费用 12 万元"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ROLE_FORBIDDEN"

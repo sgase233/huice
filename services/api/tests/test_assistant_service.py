@@ -176,3 +176,32 @@ def test_the_same_fact_from_chat_and_file_appears_once_pointing_at_the_file():
     [item] = reply.items
     assert str(item.evidence[0].file_id) == file_id
     assert item.evidence[0].page == 2
+
+def test_a_later_correction_wins_over_the_earlier_value():
+    """用户明确更正后，草稿用最新值，引文指向更正那条消息。"""
+
+    messages = [
+        _user("c1", "2026 年研发费用 12 万元"),
+        _user("c2", "更正，2026 年研发费用 15 万元"),
+    ]
+    reply = build_reply(text="@惠说惠做", messages=messages, current_values={})
+
+    [item] = reply.items
+    assert item.value == "150000.00"
+    assert item.evidence[0].message_id == "c2"
+
+
+def test_attachment_text_counts_towards_the_model_budget():
+    from app.assistant.service import FilePage, _within_budget
+
+    page = FilePage(
+        file_id="f",
+        name="长材料.txt",
+        page=1,
+        text="研" * 20_000,
+    )
+    messages, pages, truncated = _within_budget([_user("c1", "短消息")], [page])
+
+    total = sum(len(item.text) for item in messages) + sum(len(p.text) for p in pages)
+    assert total <= 12_000
+    assert truncated is True

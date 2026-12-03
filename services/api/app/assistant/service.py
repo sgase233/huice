@@ -79,6 +79,8 @@ class Candidate:
     end_date: date | None = None
     #: 模型给的单位；规则层为 None（按字段默认值推断）。
     unit: str | None = None
+    #: 在会话里出现的顺序（越大越新）。同字段同期间冲突时以最新为准。
+    order: int = 0
 
     @property
     def period(self) -> Period | None:
@@ -180,6 +182,7 @@ def analyse(
         message_id: str | None,
         file_id: str | None,
         page: int | None,
+        order: int,
     ) -> None:
         year_match = _YEAR.search(sentence)
         year = int(year_match.group("year")) if year_match else None
@@ -205,6 +208,7 @@ def analyse(
                     file_id=file_id,
                     page=page,
                     year=year,
+                    order=order,
                 )
             )
 
@@ -218,16 +222,32 @@ def analyse(
                     message_id=message_id,
                     file_id=file_id,
                     page=page,
+                    order=order,
                 )
             )
 
+    order = 0
     for message in messages:
         for sentence in _split(message.text):
-            scan(sentence, message_id=message.id, file_id=None, page=None)
+            scan(
+                sentence,
+                message_id=message.id,
+                file_id=None,
+                page=None,
+                order=order,
+            )
+        order += 1
 
     for file_page in file_pages or []:
         for sentence in _split(file_page.text):
-            scan(sentence, message_id=None, file_id=file_page.file_id, page=file_page.page)
+            scan(
+                sentence,
+                message_id=None,
+                file_id=file_page.file_id,
+                page=file_page.page,
+                order=order,
+            )
+        order += 1
 
     # 用户补了年度但金额那句没带年份：用会话里最后的年份补齐，并回填到该候选。
     if analysis.year is not None:
@@ -240,6 +260,8 @@ def analyse(
                 file_id=item.file_id,
                 page=item.page,
                 year=item.year or analysis.year,
+                unit=item.unit,
+                order=item.order,
             )
             for item in analysis.candidates
         ]
@@ -276,17 +298,25 @@ def _item(candidate: Candidate, current_value: object) -> AssistantItem:
 
 
 def _within_budget(
-    messages: list[ConversationMessage],
-) -> tuple[list[ConversationMessage], bool]:
-    """按预算截取送给模型的上下文；超出预算就标记 ``truncated``（提示可能遗漏）。"""
+    messages: list[ConversationMessage], file_pages: list[FilePage]
+) -> tuple[list[ConversationMessage], list[FilePage], bool]:
+    """按预算截取送给模型的上下文（消息**与**附件正文一起算）。
+
+    附件不算进去的话，一页长材料就能把 12,000 字的预算撑爆（M2 在 #92 复审的补充项）。
+    超出预算时从最旧的消息/最先的页开始丢，并标记 ``truncated``。
+    """
 
     recent = messages[-CONTEXT_MESSAGE_LIMIT:]
+    pages = list(file_pages)
     truncated = len(messages) > len(recent)
-    total = sum(len(item.text) for item in recent)
-    while recent and total > CONTEXT_CHAR_LIMIT:
+    total = sum(len(item.text) for item in recent) + sum(len(page.text) for page in pages)
+    while total > CONTEXT_CHAR_LIMIT and recent:
         total -= len(recent.pop(0).text)
         truncated = True
-    return recent, truncated
+    while total > CONTEXT_CHAR_LIMIT and pages:
+        total -= len(pages.pop(0).text)
+        truncated = True
+    return recent, pages, truncated
 
 
 def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
@@ -305,7 +335,11 @@ def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
             period.end_date.isoformat() if period else "",
         )
         current = best.get(key)
-        if current is None or (current.file_id is None and item.file_id is not None):
+        if current is None:
+            best[key] = item
+        elif item.order > current.order:
+            best[key] = item
+        elif item.order == current.order and current.file_id is None and item.file_id is not None:
             best[key] = item
     return list(best.values())
 
@@ -342,6 +376,7 @@ def _model_analysis(
         return None, error.usage
 
     analysis = Analysis()
+    order_index = 0
     for item in extraction.candidates:
         message_id = next((m.id for m in messages if item.quote in m.text), None)
         file_id = page_no = None
@@ -353,6 +388,7 @@ def _model_analysis(
         if message_id is None and file_id is None:
             # 引文校验过了却定位不到来源：宁可退回规则，也不产出没有出处的建议
             return None, extraction.usage
+        order_index += 1
         analysis.candidates.append(
             Candidate(
                 key=item.key,
@@ -364,6 +400,7 @@ def _model_analysis(
                 start_date=item.start,
                 end_date=item.end,
                 unit=item.unit,
+                order=order_index,
             )
         )
     analysis.usage = extraction.usage
@@ -386,9 +423,9 @@ def build_reply(
     summarising = wants_summary(text)
     analysis = None
     model_usage = None
-    trimmed, truncated = _within_budget(messages)
+    trimmed, trimmed_pages, truncated = _within_budget(messages, file_pages or [])
     if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
-        analysis, model_usage = _model_analysis(llm, trimmed, file_pages or [])
+        analysis, model_usage = _model_analysis(llm, trimmed, trimmed_pages)
     if analysis is None:
         analysis = analyse(messages, file_pages)
         analysis.usage = model_usage

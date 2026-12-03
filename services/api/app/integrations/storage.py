@@ -1451,8 +1451,10 @@ class PolicyRepository:
                     )
                 return existing["response"]
 
+            from ..agents.profile import fact_value_text
+
             previous = {
-                (item.key, item.period_start, item.period_end): item.value
+                (item.key, item.period_start, item.period_end): item
                 for item in self._load_facts(conn, enterprise_id)
             }
 
@@ -1476,9 +1478,16 @@ class PolicyRepository:
                             "startDate": fact.period_start.isoformat(),
                             "endDate": fact.period_end.isoformat(),
                         },
-                        "previousValue": previous.get(
-                            (fact.key, fact.period_start, fact.period_end)
-                        ),
+                        # 旧值要按线上形态序列化：Decimal/date 直接塞进 JSONB 会抛
+                        # TypeError，且重放时也必须与首次响应一致（M2 在 #92 复审 P1）。
+                        "previousValue": fact_value_text(
+                            previous[(fact.key, fact.period_start, fact.period_end)].value,
+                            unit=previous[
+                                (fact.key, fact.period_start, fact.period_end)
+                            ].unit,
+                        )
+                        if (fact.key, fact.period_start, fact.period_end) in previous
+                        else None,
                     }
                 )
 

@@ -41,16 +41,24 @@ ALLOWED_SUFFIXES = ("txt", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "h
 IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
 
 
+def _require_account(request: Request) -> Identity:
+    """E4 只接受登录账号：demo 身份没有 user_id，不能进账号存储路径。"""
+
+    identity = require_public_identity(request)
+    if not identity.is_user:
+        raise ApiProblem(403, "ROLE_FORBIDDEN", "请使用已登录账号使用惠说惠做。")
+    return identity
+
+
 def _identity_read(request: Request) -> Identity:
     """读取类接口：只验登录身份，**不要求 CSRF**（GET 不该带写请求的令牌）。"""
 
-    return require_public_identity(request)
+    return _require_account(request)
 
 
 def _identity_write(request: Request) -> Identity:
-    identity = require_public_identity(request)
-    if identity.is_user:
-        require_csrf(request, identity)
+    identity = _require_account(request)
+    require_csrf(request, identity)
     return identity
 
 
@@ -211,16 +219,7 @@ def _persist(
             "attachments": [],
         },
     ]
-    try:
-        repository.append_messages(
-            identity.user_id, new_messages=stored, expected_session_id=session_id
-        )
-    except SessionStale:
-        raise ApiProblem(
-            409,
-            "SESSION_STALE",
-            "会话已被重置，这一轮的回复没有写入。请刷新后重试。",
-        ) from None
+    # 先记账再追加：模型调用已经发生，追加失败（会话被重置/写满）也不能漏记。
     if reply.usage is not None:
         repository.record_usage(
             scope="assistant",
@@ -232,6 +231,16 @@ def _persist(
             tokens_unknown=reply.usage.tokens_unknown,
             elapsed_ms=reply.usage.elapsed_ms,
         )
+    try:
+        repository.append_messages(
+            identity.user_id, new_messages=stored, expected_session_id=session_id
+        )
+    except SessionStale:
+        raise ApiProblem(
+            409,
+            "SESSION_STALE",
+            "会话已被重置，这一轮的回复没有写入。请刷新后重试。",
+        ) from None
 
 
 @router.get("/session", response_model=AssistantSession, operation_id="getAssistantSession")
@@ -266,6 +275,9 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
     raw = await file.read()
     warnings: list[str] = []
     pages: list[dict[str, Any]] = []
+    if repository.total_chars(identity.user_id) + len(raw) > 50_000 * 4:
+        # 粗粒度提前挡：正文上限 50,000 字，字节数按 UTF-8 最多 4 倍估。
+        raise ApiProblem(422, "SESSION_FULL", "会话已达上限，请新建对话后继续。")
 
     if suffix in IMAGE_SUFFIXES:
         client = getattr(request.app.state, "ocr", None)
