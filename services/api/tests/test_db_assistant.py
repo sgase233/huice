@@ -42,7 +42,7 @@ def _enterprise(repo):
             ],
         )
     )
-    return repo.create_enterprise(profile=profile, trace_id="trace-db-assistant")
+    return repo.create_enterprise(profile=profile, trace_id=str(uuid4()))
 
 
 def _fact(value: str):
@@ -63,7 +63,7 @@ def test_batch_save_serialises_the_previous_value_and_replays_it(repo):
     first = repo.apply_facts_batch(
         enterprise_id=enterprise.id,
         facts=[_fact("120000.00")],
-        trace_id="trace-db-assistant",
+        trace_id=str(uuid4()),
         idempotency_key=key,
         fingerprint=fingerprint,
     )
@@ -73,7 +73,7 @@ def test_batch_save_serialises_the_previous_value_and_replays_it(repo):
     replay = repo.apply_facts_batch(
         enterprise_id=enterprise.id,
         facts=[_fact("120000.00")],
-        trace_id="trace-db-assistant",
+        trace_id=str(uuid4()),
         idempotency_key=key,
         fingerprint=fingerprint,
     )
