@@ -59,9 +59,20 @@ test('标题逐行入场，切换主题保留滚动位置并与首页共享偏�
   await expect(lines.first()).toHaveCSS('animation-name', 'home-text-reveal');
   await expect(lines.first()).toHaveCSS('animation-duration', '1.6s');
   await expect(lines.last()).toHaveCSS('animation-delay', '0.2s');
+  async function expectCoverPalette(ink: string, buttonText: string) {
+    for (const selector of ['.hd-kicker', '.hd h1', '.hd-lead', '.hd-brand', '.hd-brand b']) {
+      await expect(page.locator(selector)).toHaveCSS('color', ink);
+    }
+    for (const link of await page.locator('.hd-nav nav a').all()) {
+      await expect(link).toHaveCSS('background-color', ink);
+      await expect(link).toHaveCSS('color', buttonText);
+    }
+  }
+  await expectCoverPalette('rgb(23, 23, 23)', 'rgb(255, 255, 255)');
   await page.evaluate(() => scrollTo({ top: 240, behavior: 'instant' }));
   await page.getByRole('button', { name: '切换深色模式' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expectCoverPalette('rgb(245, 245, 245)', 'rgb(23, 23, 23)');
   expect(await page.evaluate(() => scrollY)).toBe(240);
   await page.reload();
   await expect(page.locator('.hd-sheet').first()).toHaveCSS('background-color', 'rgb(37, 37, 37)');
