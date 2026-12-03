@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.assistant.model import ModelExtractionError, extract_with_model
 from app.assistant.service import ConversationMessage, build_reply
 
@@ -187,3 +189,24 @@ def test_model_numbers_are_canonicalised_for_the_field_unit():
     extraction = extract_with_model(_llm(payload), "2026 年员工人数为 30 人")
 
     assert extraction.candidates[0].value == "30"
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-30", "1.5"])
+def test_invalid_person_values_fall_back_instead_of_crashing(value):
+    """人数不接受 NaN/Infinity/负数/小数：一律作废，由调用方退回规则。"""
+
+    payload = json.dumps(
+        {
+            "items": [
+                {
+                    "key": "employeeCountEnd",
+                    "value": value,
+                    "unit": "person",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "2026 年员工人数为 30 人",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    with pytest_raises():
+        extract_with_model(_llm(payload), "2026 年员工人数为 30 人")

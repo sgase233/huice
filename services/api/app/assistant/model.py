@@ -108,30 +108,48 @@ def _parse_json(text: str) -> dict[str, Any]:
     return payload
 
 
-def _canonical_value(key: str, value: Any, unit: str) -> Any:
-    """把模型给的值规范成画像能接受的样子；类型与字段不符就拒绝（退回规则）。
+def _normalise_via_profile(
+    key: str, value: Any, unit: str, start: date, end: date
+) -> Any:
+    """用**画像写入的同一套规则**校验并规范化模型给的值。
 
-    金额/人数/比例必须是数值（接受数字或数字字符串），布尔必须是 JSON 布尔，
-    代码与日期必须是字符串——这四条与 ``FactValue`` 的口径一致。
+    自己写一套「看起来像数字」的判断会漏掉边界：``NaN``/``Infinity`` 能通过
+    ``Decimal(...)``、``-30`` 与 ``1.5`` 也像人数。这里直接调 ``normalize_fact_update``，
+    非法组合一律转到 ``ModelExtractionError``，由调用方退回规则（M2 在 #92 复审 P2）。
     """
 
-    if unit == "boolean":
-        if not isinstance(value, bool):
-            raise ModelExtractionError("boolean expected")
-        return value
-    if unit in {"CNY", "person", "ratio"}:
-        if isinstance(value, bool):
-            raise ModelExtractionError("number expected")
+    from ..agents.profile import fact_value_text, normalize_fact_update
+    from ..errors import ApiProblem
+    from ..schemas import FactUpdate, Period as WirePeriod
+
+    # 模型可能给 JSON 数字；画像是「字符串/布尔」，先按十进制字符串喂给同一套规则，
+    # 由它来判断是否合法（NaN/Infinity/-30/1.5 都会在那里被拒）。
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+
+    # 人数必须是整数：画像是十进制字符串，1.5 个人没有意义（M2 在 #92 复审 P2）。
+    if unit == "person":
         try:
             number = Decimal(str(value))
         except (InvalidOperation, ValueError):
-            raise ModelExtractionError("number expected") from None
-        from ..agents.profile import fact_value_text
+            raise ModelExtractionError("invalid value") from None
+        if not number.is_finite() or number != number.to_integral_value():
+            raise ModelExtractionError("invalid value")
 
-        return fact_value_text(number, unit=unit)
-    if not isinstance(value, str) or not value.strip():
-        raise ModelExtractionError("text expected")
-    return value
+    try:
+        fact = normalize_fact_update(
+            key=key,
+            update=FactUpdate(
+                value=value,
+                unit=unit,  # type: ignore[arg-type]
+                period=WirePeriod(start_date=start, end_date=end),
+                source="user_input",
+            ),
+            profile_period=(start, end),
+        )
+    except (ApiProblem, InvalidOperation, ValueError, TypeError):
+        raise ModelExtractionError("invalid value") from None
+    return fact_value_text(fact.value, unit=fact.unit)
 
 
 def _parse_period(raw: Any) -> tuple[date, date]:
@@ -168,10 +186,10 @@ def _validated(payload: dict[str, Any], source: str) -> list[ModelCandidate]:
         if not isinstance(quote, str) or not quote.strip() or quote not in source:
             # 引文必须逐字可查：模型改写措辞就退回规则层，绝不放行
             raise ModelExtractionError("quote not verbatim")
-        start, end = _parse_period(item.get("period"))
         if value is None or value == "":
             raise ModelExtractionError("empty value")
-        value = _canonical_value(key, value, unit)
+        start, end = _parse_period(item.get("period"))
+        value = _normalise_via_profile(key, value, unit, start, end)
         result.append(
             ModelCandidate(
                 key=key, value=value, unit=unit, start=start, end=end, quote=quote.strip()

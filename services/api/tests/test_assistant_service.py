@@ -276,3 +276,13 @@ def test_a_year_from_an_old_attachment_does_not_override_a_later_message():
     items = {item.key: item for item in reply.items}
     assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
     assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
+
+def test_years_inside_one_message_follow_sentence_order():
+    """同一条消息里「2024 年…。2026 年。研发费用 12 万」：研发费用应归 2026。"""
+
+    text = "2024年营业收入20万元。2026年。研发费用12万元"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    items = {item.key: item for item in reply.items}
+    assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
+    assert items["revenue"].period.start_date.isoformat() == "2024-01-01"

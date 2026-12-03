@@ -185,27 +185,42 @@ def analyse(
     """
 
     analysis = Analysis()
-    #: (会话位置, 同位置内的先后, 年份)：用于按候选位置回填年度。
-    year_events: list[tuple[int, int, int]] = []
 
-    def scan(
-        sentence: str,
-        *,
-        message_id: str | None,
-        file_id: str | None,
-        page: int | None,
-        order: int,
-    ) -> None:
+    # 按**实际会话顺序**排：先按消息/附件所在的轮次，再按同轮里的句子/页次序。
+    # 只按消息序号比较时，同一条消息里的「2024 年…。2026 年。研发费用 12 万」
+    # 会被判成并列，从而取错年份（M2 在 #92 复审 P1）。
+    stream: list[tuple[int, int, str, str]] = []
+    for index, message in enumerate(messages):
+        message_order = message.order if message.order is not None else index
+        for seq, sentence in enumerate(_split(message.text)):
+            stream.append((message_order, seq, "message", (sentence, message.id)))
+    for page in file_pages or []:
+        for seq, sentence in enumerate(_split(page.text)):
+            stream.append((page.order, seq, "file", (sentence, page)))
+    # 同一轮里：先消息、再附件（附件是这一轮的补充材料）
+    stream.sort(key=lambda item: (item[0], 0 if item[2] == "message" else 1, item[1]))
+
+    #: 每个候选在 stream 里的位置 → 缺少年份时向前/向后找最近的年份。
+    pending: list[tuple[int, int]] = []
+    year_events: list[tuple[int, int]] = []
+    current_year: int | None = None
+
+    for position, (order, seq, kind, payload) in enumerate(stream):
+        if kind == "message":
+            sentence, message_id = payload  # type: ignore[misc]
+            file_id = page_no = None
+        else:
+            sentence, page_obj = payload  # type: ignore[misc]
+            message_id = None
+            file_id, page_no = page_obj.file_id, page_obj.page
+
         year_match = _YEAR.search(sentence)
         year = int(year_match.group("year")) if year_match else None
         if year is not None:
-            # 记下「哪个位置说过哪一年」：回填时按候选自己的位置找它之前最近的一次，
-            # 而不是用全局最后一次（旧附件里的 2024 会压过用户后面说的 2026）。
-            year_events.append((order, len(year_events), year))
+            current_year = year
+            year_events.append((position, year))
             analysis.year = year
 
-        # 一句话里可能有多个金额（「研发费用 12 万元，营业收入 300 万元」）：
-        # 逐个金额就近匹配字段名——取金额前面那一小段，谁离得近算谁的。
         for amount_match in _AMOUNT.finditer(sentence):
             value = _money(amount_match.group("num"), amount_match.group("unit"))
             if value is None:
@@ -221,11 +236,13 @@ def analyse(
                     quote=sentence,
                     message_id=message_id,
                     file_id=file_id,
-                    page=page,
-                    year=year,
+                    page=page_no,
+                    year=year or current_year,
                     order=order,
                 )
             )
+            if year is None and current_year is None:
+                pending.append((len(analysis.candidates) - 1, position))
 
         industry = _industry_candidate(sentence, message_id or (file_id or ""))
         if industry is not None:
@@ -236,70 +253,28 @@ def analyse(
                     quote=sentence,
                     message_id=message_id,
                     file_id=file_id,
-                    page=page,
+                    page=page_no,
                     order=order,
                 )
             )
 
-    order = 0
-    for index, message in enumerate(messages):
-        message_order = message.order if message.order is not None else index
-        for sentence in _split(message.text):
-            scan(
-                sentence,
-                message_id=message.id,
-                file_id=None,
-                page=None,
-                order=message_order,
-            )
-        order = max(order, message_order + 1)
-
-    for index, file_page in enumerate(file_pages or []):
-        for sentence in _split(file_page.text):
-            scan(
-                sentence,
-                message_id=None,
-                file_id=file_page.file_id,
-                page=file_page.page,
-                order=file_page.order,
-            )
-        order = max(order, file_page.order + 1)
-
-    # 用户补了年度但金额那句没带年份：取**该候选之前最近一次**提到的年份。
-    # 位置相同时，取同一位置里更靠后的那次（同一条消息内先金额后年份的写法）。
-    year_events.sort()
-
-    def nearest_year(order: int) -> int | None:
-        """取与候选位置最近的一次年份；同距时取更靠后的那次。
-
-        「先金额、后补年度」和「附件说 2024、用户后说 2026、再说金额」都要成立：
-        最近优先，而不是简单取「之前」或「最后」。
-        """
-
-        best: tuple[int, int, int] | None = None
-        for event_order, seq, year in year_events:
-            distance = abs(event_order - order)
-            candidate = (distance, -event_order, year)
-            if best is None or candidate < best:
-                best = candidate
-        return best[2] if best else None
-
-    analysis.candidates = [
-        Candidate(
-            key=item.key,
-            value=item.value,
-            quote=item.quote,
-            message_id=item.message_id,
-            file_id=item.file_id,
-            page=item.page,
-            year=item.year if item.year is not None else nearest_year(item.order),
-            unit=item.unit,
-            order=item.order,
-        )
-        for item in analysis.candidates
-    ]
-    if analysis.year is None and year_events:
-        analysis.year = year_events[-1][2]
+    # 金额出现在所有年份之前（「先金额、后补年度」）：取它之后最近的一次年份。
+    if pending and year_events:
+        for candidate_index, position in pending:
+            later = next((value for pos, value in year_events if pos > position), None)
+            if later is not None:
+                item = analysis.candidates[candidate_index]
+                analysis.candidates[candidate_index] = Candidate(
+                    key=item.key,
+                    value=item.value,
+                    quote=item.quote,
+                    message_id=item.message_id,
+                    file_id=item.file_id,
+                    page=item.page,
+                    year=later,
+                    unit=item.unit,
+                    order=item.order,
+                )
 
     for item in analysis.candidates:
         if item.period is None:
