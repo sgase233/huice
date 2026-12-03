@@ -66,3 +66,13 @@
   .hd-track::after { transform: none; background: var(--rule); }
   .hd-marker[data-reached] { background: var(--paper); border-color: var(--rule); }
 }
+
+@media (max-width: 640px) {
+  .hd-nav { width: 94%; }
+  .hd-brand { gap: 5px; font-size: 17px; white-space: nowrap; }
+  .hd-nav nav { gap: 6px; }
+  .hd-nav nav a { padding-inline: 10px; }
+  .hd-track > li:not(.hd-end) { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .hd-track h3 { position: static; }
+  .hd-evidence { grid-template-columns: 1fr 1fr; }
+}

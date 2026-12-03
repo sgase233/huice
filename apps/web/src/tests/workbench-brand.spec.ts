@@ -11,7 +11,7 @@ for (const url of ['/#enterprise']) {
     await logo.click();
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole('heading', { name: /看懂政策/ })).toBeVisible();
-    await expect(page.locator('.home-brand-mark')).toHaveText('惠');
+    await expect(page.locator('.hd-brand b')).toHaveText('惠');
   });
 }
 

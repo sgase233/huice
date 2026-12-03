@@ -5,9 +5,9 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/theme.css';
 
-const HomeDemo = React.lazy(() => import('./pages/HomeDemo'));
+import HomePage from './pages/HomePage';
 const page = /^\/demo\/home\/?$/.test(location.pathname)
-  ? <React.Suspense fallback={null}><HomeDemo /></React.Suspense>
+  ? <HomePage />
   : <App />;
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode>{page}</React.StrictMode>);
