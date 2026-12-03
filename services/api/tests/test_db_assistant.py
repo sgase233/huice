@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date
 from uuid import uuid4
 
@@ -58,7 +59,8 @@ def test_batch_save_serialises_the_previous_value_and_replays_it(repo):
 
     enterprise = _enterprise(repo)
     key = uuid4()
-    fingerprint = "fp-db-1"
+    # 指纹列有约束：必须是 64 位十六进制，与路由算出来的形状一致
+    fingerprint = hashlib.sha256(b"fp-db-1").hexdigest()
 
     first = repo.apply_facts_batch(
         enterprise_id=enterprise.id,
