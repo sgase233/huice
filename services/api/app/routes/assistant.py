@@ -88,18 +88,27 @@ def _enterprise_values(request: Request, identity) -> tuple[UUID | None, dict[tu
     }
 
 
-def _file_pages(files: list[dict[str, Any]]) -> list[FilePage]:
-    return [
-        FilePage(
-            file_id=str(item["id"]),
-            name=item["file_name"],
-            page=int(page.get("page", 1)),
-            text=str(page.get("text") or ""),
-            ocr=bool(page.get("ocr")),
-        )
-        for item in files
-        for page in (item.get("pages") or [])
-    ]
+def _file_pages(
+    files: list[dict[str, Any]], order_by_file: dict[str, int]
+) -> list[FilePage]:
+    """把文件页展开成候选来源，``order`` 跟随它所属的那条消息。"""
+
+    pages: list[FilePage] = []
+    for item in files:
+        file_id = str(item["id"])
+        order = order_by_file.get(file_id, 0)
+        for page in item.get("pages") or []:
+            pages.append(
+                FilePage(
+                    file_id=file_id,
+                    name=item["file_name"],
+                    page=int(page.get("page", 1)),
+                    text=str(page.get("text") or ""),
+                    ocr=bool(page.get("ocr")),
+                    order=order,
+                )
+            )
+    return pages
 
 
 def _historical_file_ids(messages: list[dict[str, Any]]) -> list[UUID]:
@@ -129,16 +138,30 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
     # 历史附件也要参与整理：先发文件、下一轮再 @，材料不能丢。
     history_files = repository.get_files(identity.user_id, _historical_file_ids(history))
     all_files = {str(item["id"]): item for item in [*history_files, *files]}
-    pages = _file_pages(list(all_files.values()))
 
     # 原话与文件页分开：文件文字不再拼进消息文本，避免同一事实被抽两遍。
-    user_messages = [
-        ConversationMessage(id=item["id"], text=item["text"])
-        for item in history
-        if item["role"] == "user" and item.get("text")
-    ]
+    # 顺序按「全部用户轮次」编号（含只有附件的一轮），附件沿用所属轮次的编号。
+    user_messages: list[ConversationMessage] = []
+    order_by_file: dict[str, int] = {}
+    position = 0
+    for item in history:
+        if item["role"] != "user":
+            continue
+        for attachment in item.get("attachments") or []:
+            order_by_file.setdefault(str(attachment.get("fileId")), position)
+        if item.get("text"):
+            user_messages.append(
+                ConversationMessage(id=item["id"], text=item["text"], order=position)
+            )
+        position += 1
+    current_position = position
+    for item in files:
+        order_by_file.setdefault(str(item["id"]), current_position)
     if text:
-        user_messages.append(ConversationMessage(id=body.client_message_id, text=text))
+        user_messages.append(
+            ConversationMessage(id=body.client_message_id, text=text, order=current_position)
+        )
+    pages = _file_pages(list(all_files.values()), order_by_file)
 
     if not text and not pages:
         reply = AssistantReply(
@@ -275,9 +298,7 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
     raw = await file.read()
     warnings: list[str] = []
     pages: list[dict[str, Any]] = []
-    if repository.total_chars(identity.user_id) + len(raw) > 50_000 * 4:
-        # 粗粒度提前挡：正文上限 50,000 字，字节数按 UTF-8 最多 4 倍估。
-        raise ApiProblem(422, "SESSION_FULL", "会话已达上限，请新建对话后继续。")
+
 
     if suffix in IMAGE_SUFFIXES:
         client = getattr(request.app.state, "ocr", None)
@@ -366,6 +387,10 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
                 "这份 PDF 没有可复制的文字（可能是扫描件），当前也未能识别。"
                 "请把相关页面另存为图片上传，或上传可直接复制文本的版本。",
             )
+
+    # 上限按**提取后的字符数**判断：字节数会随编码浮动，字符数才是用户看到的量。
+    if repository.total_chars(identity.user_id) + len(text) > 50_000:
+        raise ApiProblem(422, "SESSION_FULL", "会话已达上限，请新建对话后继续。")
 
     try:
         file_id = repository.save_file(

@@ -205,3 +205,47 @@ def test_attachment_text_counts_towards_the_model_budget():
     total = sum(len(item.text) for item in messages) + sum(len(p.text) for p in pages)
     assert total <= 12_000
     assert truncated is True
+
+def test_a_correction_after_an_upload_wins_over_the_material():
+    """先传材料（12 万）、后口头更正（15 万）：以更正为准，引文指向更正消息。"""
+
+    from app.assistant.service import FilePage
+
+    page = FilePage(
+        file_id="11111111-1111-4111-8111-111111111111",
+        name="研发.txt",
+        page=1,
+        text="2026 年研发费用 12 万元",
+        order=0,
+    )
+    correction = ConversationMessage(id="c2", text="更正，2026 年研发费用 15 万元", order=1)
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[correction],
+        current_values={},
+        file_pages=[page],
+    )
+
+    [item] = reply.items
+    assert item.value == "150000.00"
+    assert item.evidence[0].message_id == "c2"
+
+
+def test_a_single_oversized_page_is_truncated_not_dropped():
+    from app.assistant.service import FilePage, _within_budget
+
+    page = FilePage(
+        file_id="f",
+        name="超长材料.txt",
+        page=1,
+        text="2026 年研发费用 120 万元。" + "研" * 20_000,
+    )
+    messages, pages, truncated = _within_budget(
+        [_user("c1", "请整理这份材料")], [page]
+    )
+
+    assert truncated is True
+    assert messages, "最近一条消息必须保留"
+    assert pages, "材料应当保留截断片段，而不是整页丢弃"
+    total = sum(len(item.text) for item in messages) + sum(len(p.text) for p in pages)
+    assert total <= 12_000

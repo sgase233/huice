@@ -156,3 +156,42 @@ def test_each_reset_rotates_the_session_version(db, database_url_schema):
     second = str(repository.get_session(uid)["session_id"])
 
     assert first != second
+
+def test_session_writes_serialise_on_the_user_lock(db, database_url_schema):
+    """会话写入按用户串行：另一个事务持有用户锁时，重置必须等待。
+
+    这条覆盖「没有会话行时 FOR UPDATE 锁不住」的分支——M2 在 #92 复审 P1-2 指出的
+    交错正是靠这把事务级 advisory lock 排除的。
+    """
+
+    import threading
+    import time
+
+    repository = AssistantRepository(db)
+    from uuid import UUID
+
+    uid = UUID(_create_user(database_url_schema))
+    repository.reset_session(uid)
+
+    started = threading.Event()
+    finished = threading.Event()
+
+    def reset_again() -> None:
+        started.set()
+        repository.reset_session(uid)
+        finished.set()
+
+    with psycopg.connect(database_url_schema) as holder:
+        holder.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('assistant.session'), hashtext(%s))",
+            (str(uid),),
+        )
+        worker = threading.Thread(target=reset_again)
+        worker.start()
+        assert started.wait(5)
+        time.sleep(0.2)
+        assert not finished.is_set(), "持有用户锁时，另一个会话写入应当被挡住"
+        holder.commit()
+
+    worker.join(10)
+    assert finished.is_set()

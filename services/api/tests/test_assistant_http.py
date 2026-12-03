@@ -543,3 +543,47 @@ def test_a_demo_identity_cannot_use_the_assistant(app, assistant):
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ROLE_FORBIDDEN"
+
+def test_a_later_typed_correction_wins_over_an_earlier_upload(app, assistant):
+    """先上传写有 12 万的材料，再口头更正 15 万：以更正为准，引文指向更正消息。"""
+
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    client = _login(app, "assistant.correct", enterprise_id=uuid4())
+    app.state.repository.get_enterprise = lambda _id: SimpleNamespace(facts=[])
+
+    upload = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("研发.txt", "2026 年研发费用 12 万元".encode(), "text/plain")},
+    )
+    file_id = upload.json()["fileId"]
+    assistant.messages.append(
+        {
+            "id": "m1",
+            "role": "user",
+            "text": "（上传了文件）",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "attachments": [{"fileId": file_id, "name": "研发.txt"}],
+        }
+    )
+
+    _send(client, "更正，2026 年研发费用 15 万元", message_id="c2")
+    response = _send(client, "@惠说惠做", message_id="c3")
+
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert item["value"] == "150000.00"
+    assert item["evidence"][0]["messageId"] == "c2"
+
+
+def test_a_material_that_exceeds_the_session_cap_is_rejected(app, assistant):
+    client = _login(app, "assistant.cap")
+
+    response = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("长文.txt", ("研" * 60_000).encode(), "text/plain")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SESSION_FULL"

@@ -93,21 +93,31 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class FilePage:
-    """上传文件的一页文本；``ocr`` 表示这一页是识别出来的（可信度与文本层不同）。"""
+    """上传文件的一页文本；``ocr`` 表示这一页是识别出来的（可信度与文本层不同）。
+
+    ``order`` 是「这份附件第一次出现的消息序号」：附件候选必须排在所属消息的位置，
+    否则「先传材料、后口头更正」会被材料覆盖（M2 在 #92 复审 P1-1）。
+    """
 
     file_id: str
     name: str
     page: int
     text: str
     ocr: bool = False
+    order: int = 0
 
 
 @dataclass(slots=True)
 class ConversationMessage:
-    """整理时用到的会话消息（只需要用户侧）。"""
+    """整理时用到的会话消息（只需要用户侧）。
+
+    ``order`` 是这条消息在**全部用户轮次**里的位置（含只有附件、没有文字的那一轮）：
+    附件顺序也按它来排，才能做到「先传材料、后口头更正」时以更正为准。
+    """
 
     id: str
     text: str
+    order: int | None = None
 
 
 @dataclass(slots=True)
@@ -227,27 +237,28 @@ def analyse(
             )
 
     order = 0
-    for message in messages:
+    for index, message in enumerate(messages):
+        message_order = message.order if message.order is not None else index
         for sentence in _split(message.text):
             scan(
                 sentence,
                 message_id=message.id,
                 file_id=None,
                 page=None,
-                order=order,
+                order=message_order,
             )
-        order += 1
+        order = max(order, message_order + 1)
 
-    for file_page in file_pages or []:
+    for index, file_page in enumerate(file_pages or []):
         for sentence in _split(file_page.text):
             scan(
                 sentence,
                 message_id=None,
                 file_id=file_page.file_id,
                 page=file_page.page,
-                order=order,
+                order=file_page.order,
             )
-        order += 1
+        order = max(order, file_page.order + 1)
 
     # 用户补了年度但金额那句没带年份：用会话里最后的年份补齐，并回填到该候选。
     if analysis.year is not None:
@@ -306,16 +317,51 @@ def _within_budget(
     超出预算时从最旧的消息/最先的页开始丢，并标记 ``truncated``。
     """
 
-    recent = messages[-CONTEXT_MESSAGE_LIMIT:]
-    pages = list(file_pages)
-    truncated = len(messages) > len(recent)
-    total = sum(len(item.text) for item in recent) + sum(len(page.text) for page in pages)
-    while total > CONTEXT_CHAR_LIMIT and recent:
-        total -= len(recent.pop(0).text)
-        truncated = True
-    while total > CONTEXT_CHAR_LIMIT and pages:
-        total -= len(pages.pop(0).text)
-        truncated = True
+    recent_all = messages[-CONTEXT_MESSAGE_LIMIT:]
+    truncated = len(messages) > len(recent_all)
+
+    # 先保证「最近一条消息」一定进上下文；再往前加，最后用剩余预算放材料片段。
+    budget = CONTEXT_CHAR_LIMIT
+    recent: list[ConversationMessage] = []
+    if recent_all:
+        last = recent_all[-1]
+        if len(last.text) > budget:
+            # 单条就超预算：截成前缀，仍然保留（否则模型什么都看不到）
+            truncated = True
+            recent.append(ConversationMessage(id=last.id, text=last.text[:budget]))
+            budget = 0
+        else:
+            recent.append(last)
+            budget -= len(last.text)
+        for item in reversed(recent_all[:-1]):
+            if len(item.text) > budget:
+                truncated = True
+                continue
+            recent.insert(0, item)
+            budget -= len(item.text)
+
+    # 材料按出现顺序放，放不下的截成前缀，而不是整页丢掉。
+    pages: list[FilePage] = []
+    for page in file_pages:
+        if budget <= 0:
+            truncated = True
+            break
+        if len(page.text) <= budget:
+            pages.append(page)
+            budget -= len(page.text)
+        else:
+            truncated = True
+            pages.append(
+                FilePage(
+                    file_id=page.file_id,
+                    name=page.name,
+                    page=page.page,
+                    text=page.text[:budget],
+                    ocr=page.ocr,
+                    order=page.order,
+                )
+            )
+            budget = 0
     return recent, pages, truncated
 
 

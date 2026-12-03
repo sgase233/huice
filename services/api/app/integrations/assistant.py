@@ -37,6 +37,19 @@ class AssistantRepository:
 
     # ------------------------------------------------------------- 会话
 
+    def _lock_user(self, conn: Connection, user_id: UUID) -> None:
+        """按用户取事务级 advisory lock。
+
+        「会话还不存在」时 ``SELECT … FOR UPDATE`` 锁不到任何行，上传与重置可以交错
+        （M2 在 #92 复审 P1-2）。这里用一把按用户的事务锁把三者串起来：重置、追加消息、
+        保存文件在同一用户上互斥，行锁只管已存在的行。
+        """
+
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('assistant.session'), hashtext(%s))",
+            (str(user_id),),
+        )
+
     def get_session(self, user_id: UUID) -> dict[str, Any] | None:
         with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -64,6 +77,7 @@ class AssistantRepository:
         from ..errors import ApiProblem
 
         with self._db.connection() as conn, conn.transaction():
+            self._lock_user(conn, user_id)
             row = self._fetchone(
                 conn,
                 "SELECT session_id, messages FROM assistant_session "
@@ -75,7 +89,15 @@ class AssistantRepository:
                 raise SessionStale(current)
             messages = list(row["messages"]) if row else []
             messages.extend(new_messages)
-            total = sum(len(str(item.get("text", ""))) for item in messages)
+            file_row = self._fetchone(
+                conn,
+                "SELECT coalesce(sum(char_count), 0) AS file_chars "
+                "FROM assistant_file WHERE user_id = %s",
+                (user_id,),
+            )
+            total = sum(len(str(item.get("text", ""))) for item in messages) + int(
+                file_row["file_chars"] if file_row else 0
+            )
             if total > MAX_SESSION_CHARS:
                 raise ApiProblem(
                     422,
@@ -119,6 +141,7 @@ class AssistantRepository:
         """
 
         with self._db.connection() as conn, conn.transaction():
+            self._lock_user(conn, user_id)
             self._execute(
                 conn,
                 "INSERT INTO assistant_session (user_id, messages, summary) "
@@ -145,6 +168,7 @@ class AssistantRepository:
     ) -> UUID:
         file_id = uuid4()
         with self._db.connection() as conn, conn.transaction():
+            self._lock_user(conn, user_id)
             row = self._fetchone(
                 conn,
                 "SELECT session_id FROM assistant_session WHERE user_id = %s FOR UPDATE",
@@ -153,6 +177,30 @@ class AssistantRepository:
             current = str(row["session_id"]) if row else None
             if current != expected_session_id:
                 raise SessionStale(current)
+
+            from ..errors import ApiProblem
+
+            # 上限在**保存事务内**核对：路由的预检用字节数会低估/高估，真正的口径是
+            # 消息文字 + 已存材料文字 + 本次提取文字（M2 在 #92 复审 P2-3）。
+            message_row = self._fetchone(
+                conn,
+                "SELECT coalesce(sum(char_length(m::text)), 0) AS message_chars "
+                "FROM assistant_session s, jsonb_array_elements(s.messages) m "
+                "WHERE s.user_id = %s",
+                (user_id,),
+            )
+            file_row = self._fetchone(
+                conn,
+                "SELECT coalesce(sum(char_count), 0) AS file_chars "
+                "FROM assistant_file WHERE user_id = %s",
+                (user_id,),
+            )
+            used = int(message_row["message_chars"] if message_row else 0) + int(
+                file_row["file_chars"] if file_row else 0
+            )
+            if used + len(text) > MAX_SESSION_CHARS:
+                raise ApiProblem(422, "SESSION_FULL", "会话已达上限，请新建对话后继续。")
+
             self._execute(
                 conn,
                 "INSERT INTO assistant_file "
