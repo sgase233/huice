@@ -177,6 +177,9 @@ def _validated(payload: dict[str, Any], source: str) -> list[ModelCandidate]:
         unit = item.get("unit")
         quote = item.get("quote")
         value = item.get("value")
+        # 先校验类型：模型可能把 key 写成数组，`in` 会抛 TypeError 而不是走回退。
+        if not isinstance(key, str) or not isinstance(unit, str):
+            raise ModelExtractionError("bad types")
         if key not in FACT_LABELS or unit not in _ALLOWED_UNITS:
             raise ModelExtractionError("unknown key or unit")
         # 单位必须与字段字典一致：人数给 CNY 时就该退回规则，不能生成「30 元」的草稿。
@@ -224,6 +227,8 @@ def extract_with_model(llm: Any, source: str) -> ModelExtraction:
     try:
         payload = _parse_json(result.text)
         candidates = _validated(payload, source)
+    except TypeError:
+        raise ModelExtractionError("bad types", usage) from None
     except ModelExtractionError as error:
         # 把用量挂回异常：这次调用已经花了钱，账要记。
         raise ModelExtractionError(error.kind, usage) from None

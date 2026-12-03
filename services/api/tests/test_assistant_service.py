@@ -286,3 +286,39 @@ def test_years_inside_one_message_follow_sentence_order():
     items = {item.key: item for item in reply.items}
     assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
     assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
+
+def test_years_in_different_pdf_pages_keep_page_order():
+    """第 1 页 2024 年、第 2 页 2026 年：各自句子里的年份不能被对方的页打乱。"""
+
+    from app.assistant.service import FilePage
+
+    pages = [
+        FilePage(file_id="11111111-1111-4111-8111-111111111111", name="材料.pdf", page=1,
+                 text="2024年。研发费用12万元", order=0),
+        FilePage(file_id="11111111-1111-4111-8111-111111111111", name="材料.pdf", page=2,
+                 text="2026年。营业收入20万元", order=0),
+    ]
+    reply = build_reply(text="@惠说惠做", messages=[], current_values={}, file_pages=pages)
+
+    items = {item.key: item for item in reply.items}
+    assert items["rdExpense"].period.start_date.isoformat() == "2024-01-01"
+    assert items["revenue"].period.start_date.isoformat() == "2026-01-01"
+
+
+def test_industry_gets_a_year_from_the_next_sentence_or_message():
+    """「我们从事软件开发。2026年」：行业也要归到 2026，而不是缺年度。"""
+
+    text = "我们从事软件开发。2026年"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    items = {item.key: item for item in reply.items}
+    assert "industry" in items
+    assert items["industry"].period.start_date.isoformat() == "2026-01-01"
+
+    reverse = build_reply(
+        text="@惠说惠做",
+        messages=[_user("c1", "2026年。我们从事软件开发")],
+        current_values={},
+    )
+    reversed_items = {item.key: item for item in reverse.items}
+    assert reversed_items["industry"].period.start_date.isoformat() == "2026-01-01"

@@ -189,23 +189,28 @@ def analyse(
     # 按**实际会话顺序**排：先按消息/附件所在的轮次，再按同轮里的句子/页次序。
     # 只按消息序号比较时，同一条消息里的「2024 年…。2026 年。研发费用 12 万」
     # 会被判成并列，从而取错年份（M2 在 #92 复审 P1）。
-    stream: list[tuple[int, int, str, str]] = []
+    # 排序键：(轮次, 同一轮内先消息后附件, 文件在列表中的出现次序, 页码, 句序)。
+    # 少了「文件次序 + 页码」时，多页材料的所有第 1 句会排到一起，
+    # 「第 1 页 2024 年… / 第 2 页 2026 年…」就会把研发费用归到 2026（M2 在 #92 复审 P1）。
+    stream: list[tuple[tuple[int, int, int, int, int], str, object]] = []
     for index, message in enumerate(messages):
         message_order = message.order if message.order is not None else index
         for seq, sentence in enumerate(_split(message.text)):
-            stream.append((message_order, seq, "message", (sentence, message.id)))
-    for page in file_pages or []:
+            stream.append(((message_order, 0, 0, 0, seq), "message", (sentence, message.id)))
+    for file_index, page in enumerate(file_pages or []):
         for seq, sentence in enumerate(_split(page.text)):
-            stream.append((page.order, seq, "file", (sentence, page)))
-    # 同一轮里：先消息、再附件（附件是这一轮的补充材料）
-    stream.sort(key=lambda item: (item[0], 0 if item[2] == "message" else 1, item[1]))
+            stream.append(
+                ((page.order, 1, file_index, page.page, seq), "file", (sentence, page))
+            )
+    stream.sort(key=lambda item: item[0])
 
     #: 每个候选在 stream 里的位置 → 缺少年份时向前/向后找最近的年份。
     pending: list[tuple[int, int]] = []
     year_events: list[tuple[int, int]] = []
     current_year: int | None = None
 
-    for position, (order, seq, kind, payload) in enumerate(stream):
+    for position, (sort_key, kind, payload) in enumerate(stream):
+        order = sort_key[0]
         if kind == "message":
             sentence, message_id = payload  # type: ignore[misc]
             file_id = page_no = None
@@ -254,9 +259,13 @@ def analyse(
                     message_id=message_id,
                     file_id=file_id,
                     page=page_no,
+                    # 行业同样要挂期间（画像里行业是按年度存的），所以也要参与年度回填
+                    year=year or current_year,
                     order=order,
                 )
             )
+            if year is None and current_year is None:
+                pending.append((len(analysis.candidates) - 1, position))
 
     # 金额出现在所有年份之前（「先金额、后补年度」）：取它之后最近的一次年份。
     if pending and year_events:

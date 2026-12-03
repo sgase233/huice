@@ -183,12 +183,13 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
     llm_client = getattr(request.app.state, "llm", None)
     reply = build_reply(
         text=text,
-        messages=user_messages if text else [],
+        # 只发附件时也要带历史用户消息：用户上一轮说过的年度，这一轮的附件要用上
+        messages=user_messages,
         current_values=current_values,
         file_pages=pages,
         llm=llm_client,
     )
-    if not text and files and reply.kind == "reply" and not reply.items:
+    if not text and files and not user_messages and reply.kind == "reply":
         total_chars = sum(item["char_count"] for item in files)
         reply = AssistantReply(
             kind="reply",

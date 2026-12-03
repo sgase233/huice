@@ -210,3 +210,20 @@ def test_invalid_person_values_fall_back_instead_of_crashing(value):
     )
     with pytest_raises():
         extract_with_model(_llm(payload), "2026 年员工人数为 30 人")
+
+@pytest.mark.parametrize("broken", [{"key": ["rdExpense"]}, {"unit": ["CNY"]}])
+def test_non_string_model_fields_fall_back(broken):
+    """key/unit 是数组时必须走回退，而不是抛 TypeError 打断请求。"""
+
+    item = {
+        "key": "rdExpense",
+        "value": "120000.00",
+        "unit": "CNY",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026 年研发费用 12 万元",
+    }
+    item.update(broken)
+    payload = json.dumps({"items": [item]}, ensure_ascii=False)
+
+    with pytest_raises():
+        extract_with_model(_llm(payload), SOURCE)

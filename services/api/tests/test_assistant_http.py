@@ -587,3 +587,36 @@ def test_a_material_that_exceeds_the_session_cap_is_rejected(app, assistant):
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "SESSION_FULL"
+
+def test_a_file_only_turn_still_uses_the_year_from_history(app, assistant):
+    """用户上一轮说「2026 年」，这一轮只发附件：不能又追问年度。"""
+
+    from datetime import datetime, timezone
+
+    client = _login(app, "assistant.history.year")
+    assistant.messages.append(
+        {
+            "id": "m1",
+            "role": "user",
+            "text": "2026年",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "attachments": [],
+        }
+    )
+
+    upload = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("研发.txt", "研发费用 12 万元".encode(), "text/plain")},
+    )
+    file_id = upload.json()["fileId"]
+
+    response = client.post(
+        "/api/v1/assistant/messages",
+        json={"clientMessageId": "c2", "fileIds": [file_id]},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["kind"] == "reply"
+    assert "已记录" in body["text"]
+    assert "年度" not in body["text"]
