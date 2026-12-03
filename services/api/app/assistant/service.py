@@ -185,6 +185,8 @@ def analyse(
     """
 
     analysis = Analysis()
+    #: (会话位置, 同位置内的先后, 年份)：用于按候选位置回填年度。
+    year_events: list[tuple[int, int, int]] = []
 
     def scan(
         sentence: str,
@@ -197,6 +199,9 @@ def analyse(
         year_match = _YEAR.search(sentence)
         year = int(year_match.group("year")) if year_match else None
         if year is not None:
+            # 记下「哪个位置说过哪一年」：回填时按候选自己的位置找它之前最近的一次，
+            # 而不是用全局最后一次（旧附件里的 2024 会压过用户后面说的 2026）。
+            year_events.append((order, len(year_events), year))
             analysis.year = year
 
         # 一句话里可能有多个金额（「研发费用 12 万元，营业收入 300 万元」）：
@@ -260,22 +265,41 @@ def analyse(
             )
         order = max(order, file_page.order + 1)
 
-    # 用户补了年度但金额那句没带年份：用会话里最后的年份补齐，并回填到该候选。
-    if analysis.year is not None:
-        analysis.candidates = [
-            Candidate(
-                key=item.key,
-                value=item.value,
-                quote=item.quote,
-                message_id=item.message_id,
-                file_id=item.file_id,
-                page=item.page,
-                year=item.year or analysis.year,
-                unit=item.unit,
-                order=item.order,
-            )
-            for item in analysis.candidates
-        ]
+    # 用户补了年度但金额那句没带年份：取**该候选之前最近一次**提到的年份。
+    # 位置相同时，取同一位置里更靠后的那次（同一条消息内先金额后年份的写法）。
+    year_events.sort()
+
+    def nearest_year(order: int) -> int | None:
+        """取与候选位置最近的一次年份；同距时取更靠后的那次。
+
+        「先金额、后补年度」和「附件说 2024、用户后说 2026、再说金额」都要成立：
+        最近优先，而不是简单取「之前」或「最后」。
+        """
+
+        best: tuple[int, int, int] | None = None
+        for event_order, seq, year in year_events:
+            distance = abs(event_order - order)
+            candidate = (distance, -event_order, year)
+            if best is None or candidate < best:
+                best = candidate
+        return best[2] if best else None
+
+    analysis.candidates = [
+        Candidate(
+            key=item.key,
+            value=item.value,
+            quote=item.quote,
+            message_id=item.message_id,
+            file_id=item.file_id,
+            page=item.page,
+            year=item.year if item.year is not None else nearest_year(item.order),
+            unit=item.unit,
+            order=item.order,
+        )
+        for item in analysis.candidates
+    ]
+    if analysis.year is None and year_events:
+        analysis.year = year_events[-1][2]
 
     for item in analysis.candidates:
         if item.period is None:
@@ -481,7 +505,7 @@ def build_reply(
         name = label_of(key)
         return AssistantReply(
             kind="clarification",
-            text=f"这笔{name}属于哪个年度？请回复“{analysis.year or 2026}年”。",
+            text=f"这笔{name}属于哪个年度？请回复具体年度（例如“2026年”）。",
             questions=[f"{name}属于哪个年度？"],
             usage=_usage_of(analysis),
         )

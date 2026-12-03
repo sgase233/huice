@@ -249,3 +249,30 @@ def test_a_single_oversized_page_is_truncated_not_dropped():
     assert pages, "材料应当保留截断片段，而不是整页丢弃"
     total = sum(len(item.text) for item in messages) + sum(len(p.text) for p in pages)
     assert total <= 12_000
+
+def test_a_year_from_an_old_attachment_does_not_override_a_later_message():
+    """附件里的 2024 年不能覆盖用户随后补充的 2026 年。"""
+
+    from app.assistant.service import FilePage
+
+    page = FilePage(
+        file_id="11111111-1111-4111-8111-111111111111",
+        name="旧材料.txt",
+        page=1,
+        text="2024 年营业收入 20 万元",
+        order=0,
+    )
+    messages = [
+        ConversationMessage(id="c1", text="2026 年", order=1),
+        ConversationMessage(id="c2", text="研发费用 12 万元", order=2),
+    ]
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=messages,
+        current_values={},
+        file_pages=[page],
+    )
+
+    items = {item.key: item for item in reply.items}
+    assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
+    assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
