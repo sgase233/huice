@@ -22,20 +22,40 @@ class StubAssistant:
         self.messages: list[dict] = []
         self.files: dict = {}
         self.reset_calls = 0
+        self.usage_rows: list[dict] = []
+        #: 会话版本：重置会换一个，旧请求带着旧版本写回时应当被拒。
+        self.session_id = str(uuid4())
 
     def get_session(self, user_id):
-        return {"messages": self.messages, "summary": "", "updated_at": None}
+        return {
+            "session_id": self.session_id,
+            "messages": self.messages,
+            "summary": "",
+            "updated_at": None,
+        }
 
-    def append_messages(self, user_id, *, new_messages, summary=None):
+    def append_messages(self, user_id, *, new_messages, summary=None, expected_session_id=None):
+        from app.integrations.assistant import SessionStale
+
+        if expected_session_id != self.session_id:
+            raise SessionStale(self.session_id)
         self.messages.extend(new_messages)
         return self.messages
 
     def reset_session(self, user_id):
         self.messages = []
         self.files = {}
+        self.session_id = str(uuid4())
         self.reset_calls += 1
 
-    def save_file(self, user_id, *, name, kind, text, page_count, pages=None):
+    def record_usage(self, **row):
+        self.usage_rows.append(row)
+
+    def save_file(self, user_id, *, name, kind, text, page_count, pages=None, expected_session_id=None):
+        from app.integrations.assistant import SessionStale
+
+        if expected_session_id != self.session_id:
+            raise SessionStale(self.session_id)
         file_id = uuid4()
         self.files[str(file_id)] = {
             "id": file_id,
@@ -373,3 +393,125 @@ def test_the_real_renderer_turns_a_pdf_page_into_png():
 
     assert renderer_available() is True
     assert render_page_png(buffer.getvalue(), 0).startswith(bytes([0x89]) + b"PNG")
+
+
+def test_the_real_renderer_turns_a_pdf_page_into_png():
+    """渲染这层不只用 monkeypatch：真的用 PyMuPDF 渲染一页，拿到 PNG 字节。"""
+
+    import io as _io
+
+    pytest.importorskip("pymupdf")
+    from pypdf import PdfWriter
+
+    from app.assistant.pdf_render import render_page_png, renderer_available
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    buffer = _io.BytesIO()
+    writer.write(buffer)
+
+    assert renderer_available() is True
+    png = render_page_png(buffer.getvalue(), 0)
+    assert png.startswith(b"\x89PNG")
+
+def test_reading_the_session_does_not_need_csrf(app, assistant):
+    client = _login(app, "assistant.get.csrf")
+    client.headers.pop("X-CSRF-Token")
+
+    response = client.get("/api/v1/assistant/session")
+
+    assert response.status_code == 200
+
+
+def test_a_request_from_a_reset_session_is_rejected(app, assistant):
+    """请求开始时读到的会话版本，与写入时不一致（被重置）→ 409，不写回。"""
+
+    client = _login(app, "assistant.stale")
+    assistant.get_session = lambda user_id: {
+        "session_id": "old-session",
+        "messages": [],
+        "summary": "",
+        "updated_at": None,
+    }
+
+    response = _send(client, "研发费用 12 万元")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "SESSION_STALE"
+    assert assistant.messages == []
+
+
+def test_a_file_uploaded_in_an_earlier_turn_is_summarised_later(app, assistant):
+    """先传文件、下一轮再 @：材料要参与整理，引用指向文件与页码。"""
+
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    enterprise_id = uuid4()
+    client = _login(app, "assistant.attach", enterprise_id=enterprise_id)
+    app.state.repository.get_enterprise = lambda _id: SimpleNamespace(facts=[])
+
+    upload = client.post(
+        "/api/v1/assistant/files",
+        files={"file": ("研发.txt", "2026 年研发费用 120 万元".encode(), "text/plain")},
+    )
+    file_id = upload.json()["fileId"]
+    assistant.messages.append(
+        {
+            "id": "m1",
+            "role": "user",
+            "text": "（上传了文件）",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "attachments": [{"fileId": file_id, "name": "研发.txt"}],
+        }
+    )
+
+    response = _send(client, "@惠说惠做", message_id="c2")
+
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert item["key"] == "rdExpense"
+    assert item["evidence"][0]["fileId"] == file_id
+    assert item["evidence"][0]["page"] == 1
+
+
+def test_model_usage_is_recorded_for_the_turn(app, assistant):
+    from types import SimpleNamespace
+
+    class FakeLlm:
+        mode = "deepseek"
+        model_name = "deepseek-chat"
+
+        def complete(self, *, system, user, max_tokens):
+            return SimpleNamespace(
+                text='{"items": []}',
+                model="deepseek-chat",
+                prompt_tokens=12,
+                completion_tokens=3,
+                elapsed_ms=5,
+            )
+
+    app.state.llm = FakeLlm()
+    client = _login(app, "assistant.usage")
+
+    _send(client, "研发费用 12 万元")
+
+    assert assistant.usage_rows
+    row = assistant.usage_rows[-1]
+    assert row["scope"] == "assistant"
+    assert row["input_tokens"] == 12
+    assert row["model"] == "deepseek-chat"
+
+def test_a_full_session_is_reported_as_session_full(app, assistant):
+    from app.errors import ApiProblem
+
+    def full(*args, **kwargs):
+        raise ApiProblem(422, "SESSION_FULL", "会话已达上限，请新建对话后继续。")
+
+    client = _login(app, "assistant.full")
+    assistant.append_messages = full
+
+    response = _send(client, "研发费用 12 万元")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SESSION_FULL"

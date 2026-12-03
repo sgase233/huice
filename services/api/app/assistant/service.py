@@ -30,12 +30,16 @@ from ..domain.fact_labels import label_of, unit_label_of
 from ..domain.industry_codes import search as search_industry
 from ..schemas import AssistantEvidence, AssistantItem, AssistantReply, AssistantUsage, Period
 
+#: 送给模型的上下文预算：最近 20 条消息、合计不超过 12,000 字（M2 在 #88 确认的口径）。
+CONTEXT_MESSAGE_LIMIT = 20
+CONTEXT_CHAR_LIMIT = 12_000
+
 #: 触发整理：消息以 @ 提及时（去掉首尾空白后）。
 SUMMARIZE_MENTION = "@惠说惠做"
 
 #: 「12 万元」「3 亿元」这类金额；单位只收这三种，其余交给追问。
-_AMOUNT = re.compile(r"(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>亿元|万元|元)")
-_YEAR = re.compile(r"(?P<year>20\d{2})\s*年?")
+_AMOUNT = re.compile(r"(?P<num>-?\d+(?:\.\d+)?)\s*(?P<unit>亿元|万元|元)")
+_YEAR = re.compile(r"(?P<year>20\d{2})\s*年")
 _SENTENCE_SPLIT = re.compile("[。；;\n]")
 
 #: 字段关键词 → FactKey。顺序有意义：「研发费用占营业收入比例」要先于「研发费用」。
@@ -73,6 +77,8 @@ class Candidate:
     year: int | None = None
     start_date: date | None = None
     end_date: date | None = None
+    #: 模型给的单位；规则层为 None（按字段默认值推断）。
+    unit: str | None = None
 
     @property
     def period(self) -> Period | None:
@@ -249,7 +255,7 @@ def _item(candidate: Candidate, current_value: object) -> AssistantItem:
     period = candidate.period or Period(
         start_date=date(candidate.year, 1, 1), end_date=date(candidate.year, 12, 31)
     )
-    unit = "code" if candidate.key == "industry" else "CNY"
+    unit = candidate.unit or ("code" if candidate.key == "industry" else "CNY")
     return AssistantItem(
         key=candidate.key,  # type: ignore[arg-type]
         label=label_of(candidate.key),
@@ -269,6 +275,41 @@ def _item(candidate: Candidate, current_value: object) -> AssistantItem:
     )
 
 
+def _within_budget(
+    messages: list[ConversationMessage],
+) -> tuple[list[ConversationMessage], bool]:
+    """按预算截取送给模型的上下文；超出预算就标记 ``truncated``（提示可能遗漏）。"""
+
+    recent = messages[-CONTEXT_MESSAGE_LIMIT:]
+    truncated = len(messages) > len(recent)
+    total = sum(len(item.text) for item in recent)
+    while recent and total > CONTEXT_CHAR_LIMIT:
+        total -= len(recent.pop(0).text)
+        truncated = True
+    return recent, truncated
+
+
+def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
+    """同一 (字段, 期间) 只留一条：聊天与文件都提到了同一事实时，优先保留文件来源。
+
+    文件来源带页码，核对时更具体；没有文件来源才用聊天原话。这样同一条事实不会在
+    草稿里出现两遍（M2 在 #92 复审 P1-2）。
+    """
+
+    best: dict[tuple[str, str, str], Candidate] = {}
+    for item in candidates:
+        period = item.period
+        key = (
+            item.key,
+            period.start_date.isoformat() if period else "",
+            period.end_date.isoformat() if period else "",
+        )
+        current = best.get(key)
+        if current is None or (current.file_id is None and item.file_id is not None):
+            best[key] = item
+    return list(best.values())
+
+
 def _usage_of(analysis: Analysis) -> AssistantUsage | None:
     """把模型层给的用量转成 wire 形状；规则层（没有 usage）返回 None。"""
 
@@ -279,23 +320,26 @@ def _usage_of(analysis: Analysis) -> AssistantUsage | None:
         mode="deepseek",
         input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
         output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        tokens_unknown=bool(getattr(usage, "tokens_unknown", False)),
+        elapsed_ms=int(getattr(usage, "elapsed_ms", 0) or 0),
     )
 
 
 def _model_analysis(
     llm, messages: list[ConversationMessage], file_pages: list[FilePage]
-) -> Analysis | None:
+) -> tuple[Analysis | None, object | None]:
     """模型抽取：通过四道校验才采用；任何不合规返回 ``None``（调用方退回规则）。"""
 
     from .model import ModelExtractionError, extract_with_model
 
     source = chr(10).join([item.text for item in messages] + [page.text for page in file_pages])
     if not source.strip():
-        return None
+        return None, None
     try:
         extraction = extract_with_model(llm, source)
-    except ModelExtractionError:
-        return None
+    except ModelExtractionError as error:
+        # 输出不合规也把用量带回去：这次调用已经发生，账不能漏。
+        return None, error.usage
 
     analysis = Analysis()
     for item in extraction.candidates:
@@ -308,21 +352,22 @@ def _model_analysis(
                     break
         if message_id is None and file_id is None:
             # 引文校验过了却定位不到来源：宁可退回规则，也不产出没有出处的建议
-            return None
+            return None, extraction.usage
         analysis.candidates.append(
             Candidate(
                 key=item.key,
-                value=str(item.value),
+                value=item.value if not isinstance(item.value, str) else item.value,
                 quote=item.quote,
                 message_id=message_id,
                 file_id=file_id,
                 page=page_no,
                 start_date=item.start,
                 end_date=item.end,
+                unit=item.unit,
             )
         )
     analysis.usage = extraction.usage
-    return analysis
+    return analysis, extraction.usage
 
 
 def build_reply(
@@ -340,10 +385,13 @@ def build_reply(
 
     summarising = wants_summary(text)
     analysis = None
+    model_usage = None
+    trimmed, truncated = _within_budget(messages)
     if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
-        analysis = _model_analysis(llm, messages, file_pages or [])
+        analysis, model_usage = _model_analysis(llm, trimmed, file_pages or [])
     if analysis is None:
         analysis = analyse(messages, file_pages)
+        analysis.usage = model_usage
 
     if analysis.missing_period is not None:
         key = analysis.missing_period.key
@@ -352,14 +400,16 @@ def build_reply(
             kind="clarification",
             text=f"这笔{name}属于哪个年度？请回复“{analysis.year or 2026}年”。",
             questions=[f"{name}属于哪个年度？"],
+            usage=_usage_of(analysis),
         )
 
-    complete = analysis.complete
+    complete = _dedupe(analysis.complete)
     if summarising:
         if not complete:
             return AssistantReply(
                 kind="reply",
                 text="请先说说企业情况，比如“2026 年研发费用 120 万元”，我再帮你整理。",
+                usage=_usage_of(analysis),
             )
         items = [
             _item(item, current_values.get((item.key, item.period.start_date.isoformat() if item.period else "")))
@@ -370,6 +420,7 @@ def build_reply(
             text="已整理出画像草稿，点击卡片核对并保存。",
             items=items,
             usage=_usage_of(analysis),
+            truncated=truncated,
         )
 
     if complete:
@@ -378,6 +429,7 @@ def build_reply(
             kind="reply",
             text=f"已记录{names}。需要整理画像时，请发送“{SUMMARIZE_MENTION}”。",
             usage=_usage_of(analysis),
+            truncated=truncated,
         )
 
     return AssistantReply(
@@ -386,4 +438,5 @@ def build_reply(
             "我还需要一些企业情况。可以说“2026 年研发费用 120 万元”，"
             f"或直接发“{SUMMARIZE_MENTION}”让我整理已有内容。"
         ),
+        usage=_usage_of(analysis),
     )

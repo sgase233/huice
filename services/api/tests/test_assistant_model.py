@@ -89,10 +89,10 @@ def test_an_invalid_model_answer_falls_back_to_rules():
         llm=_llm(_payload(quote="改写过的一句话")),
     )
 
-    # 规则层仍然读得出两项金额
+    # 规则层仍然读得出两项金额；模型这次调用已经发生，用量要回传
     assert reply.kind == "profile_draft"
     assert {item.key for item in reply.items} == {"rdExpense", "revenue"}
-    assert reply.usage is None
+    assert reply.usage is not None and reply.usage.mode == "deepseek"
 
 
 class pytest_raises:
@@ -104,3 +104,46 @@ class pytest_raises:
     def __exit__(self, exc_type, exc, tb):
         assert exc_type is ModelExtractionError, f"期望 ModelExtractionError，实际 {exc_type}"
         return True
+
+def test_model_units_are_not_rewritten_to_currency():
+    """模型说人数是 person，草稿就必须是 person——不能被统一改成 CNY。"""
+
+    payload = json.dumps(
+        {
+            "items": [
+                {
+                    "key": "employeeCountEnd",
+                    "value": "30",
+                    "unit": "person",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "2026 年员工人数为 30 人",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    source = "2026 年员工人数为 30 人"
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=source)],
+        current_values={},
+        llm=_llm(payload),
+    )
+
+    [item] = reply.items
+    assert item.unit == "person"
+    assert item.value == "30"
+
+
+def test_usage_is_kept_when_the_model_answer_is_rejected():
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={},
+        llm=_llm(_payload(quote="改写过的引文")),
+    )
+
+    # 回退到规则，但这次调用已经发生：用量仍要回传
+    assert reply.kind == "profile_draft"
+    assert reply.usage is not None
+    assert reply.usage.input_tokens == 11

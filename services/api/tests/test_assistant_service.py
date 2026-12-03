@@ -134,3 +134,45 @@ def test_a_page_without_text_contributes_nothing():
 
     assert reply.kind == "reply"
     assert reply.items == []
+
+def test_negative_amounts_are_preserved():
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[_user("c1", "2026年应纳税所得额为-12万元")],
+        current_values={},
+    )
+
+    assert reply.kind == "profile_draft"
+    assert reply.items[0].value == "-120000.00"
+
+
+def test_an_amount_is_not_mistaken_for_a_year():
+    """「研发费用 2024 元」里的 2024 是金额，不是年度，应当先追问年度。"""
+
+    reply = build_reply(
+        text="研发费用 2024 元",
+        messages=[_user("c1", "研发费用 2024 元")],
+        current_values={},
+    )
+
+    assert reply.kind == "clarification"
+    assert "年度" in reply.text
+
+def test_the_same_fact_from_chat_and_file_appears_once_pointing_at_the_file():
+    from app.assistant.service import FilePage
+
+    from uuid import uuid4
+
+    sentence = "2026 年研发费用 120 万元"
+    file_id = str(uuid4())
+    page = FilePage(file_id=file_id, name="研发.txt", page=2, text=sentence)
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[_user("c1", sentence)],
+        current_values={},
+        file_pages=[page],
+    )
+
+    [item] = reply.items
+    assert str(item.evidence[0].file_id) == file_id
+    assert item.evidence[0].page == 2

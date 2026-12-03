@@ -517,7 +517,8 @@ class FakeRepository:
 
         self.batch_calls = getattr(self, "batch_calls", [])
         store = getattr(self, "batch_idempotent", {})
-        replay = store.get(str(idempotency_key))
+        store_key = (str(enterprise_id), str(idempotency_key))
+        replay = store.get(store_key)
         if replay is not None:
             if replay[0] != fingerprint:
                 raise ApiProblem(
@@ -551,7 +552,7 @@ class FakeRepository:
             "applied": applied,
         }
         self.batch_calls.append((enterprise_id, fingerprint))
-        self.batch_idempotent = {**store, str(idempotency_key): (fingerprint, payload)}
+        self.batch_idempotent = {**store, store_key: (fingerprint, payload)}
         return payload
 
     def delete_fact(

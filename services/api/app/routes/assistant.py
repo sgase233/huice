@@ -1,12 +1,12 @@
 """惠说惠做的 HTTP 接口：对话、会话、上传。
 
-三条口径写在最前面，免得后来改代码时走样：
+四条口径写在这里，改代码时不要走样：
 
-1. **会话是服务端状态**（一账号一份），刷新后能继续；「新建对话」清空会话与上传文本，
-   但**不动画像**；
-2. **上传只收 TXT / PDF / 图片**；图片未配置 OCR 时明确报 ``422 OCR_UNAVAILABLE``，
-   不假装识别；
-3. **草稿不落库**：只作为响应返回，保存走批量事实接口（本轮：``PATCH /enterprises/{id}/facts``）。
+1. **会话是服务端状态**（一账号一份、带版本号）：重置会换版本，旧请求回来写不进新会话；
+2. **附件跟着会话走**：历史消息里的附件在后续 `@惠说惠做` 时也要参与整理，
+   但**每页只抽一次**——文件页与原话分开分析，避免同一条事实出现两遍；
+3. **读取不校验 CSRF**：`GET /assistant/session` 只验登录身份；写接口才要 CSRF/Origin；
+4. **上传只收 TXT / PDF / 图片**；图片未配置 OCR 时明确报 ``422 OCR_UNAVAILABLE``。
 """
 
 from __future__ import annotations
@@ -18,11 +18,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request, Response, UploadFile
 
-from ..assistant.service import ConversationMessage, FilePage, build_reply, wants_summary
-from ..domain.fact_labels import label_of
+from ..assistant.service import ConversationMessage, FilePage, build_reply
 from ..errors import ApiProblem
+from ..identity import Identity, require_csrf, require_public_identity
+from ..integrations.assistant import SessionStale
 from ..integrations.ocr import OcrError
-from ..identity import require_csrf, require_public_identity
 from ..schemas import (
     AssistantFileInfo,
     AssistantReply,
@@ -34,14 +34,20 @@ from ..security import GatedRoute
 
 router = APIRouter(prefix="/assistant", tags=["assistant"], route_class=GatedRoute)
 
-#: 单个文件解码后的上限；图片另按 Base64 后 ≤ 10 MB 校验（接入 OCR 时生效）。
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 50
+MAX_FILES_PER_MESSAGE = 5
 ALLOWED_SUFFIXES = ("txt", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
 IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
 
 
-def _identity(request: Request):
+def _identity_read(request: Request) -> Identity:
+    """读取类接口：只验登录身份，**不要求 CSRF**（GET 不该带写请求的令牌）。"""
+
+    return require_public_identity(request)
+
+
+def _identity_write(request: Request) -> Identity:
     identity = require_public_identity(request)
     if identity.is_user:
         require_csrf(request, identity)
@@ -50,6 +56,13 @@ def _identity(request: Request):
 
 def _repository(request: Request):
     return request.app.state.assistant
+
+
+def _session_of(repository, user_id) -> tuple[str | None, list[dict[str, Any]]]:
+    row = repository.get_session(user_id)
+    if row is None:
+        return None, []
+    return str(row["session_id"]), list(row["messages"])
 
 
 def _enterprise_values(request: Request, identity) -> tuple[UUID | None, dict[tuple[str, str], Any]]:
@@ -62,38 +75,13 @@ def _enterprise_values(request: Request, identity) -> tuple[UUID | None, dict[tu
         enterprise = request.app.state.repository.get_enterprise(enterprise_id)
     except ApiProblem:
         return enterprise_id, {}
-    values = {
+    return enterprise_id, {
         (fact.key, fact.period.start_date.isoformat()): fact.value for fact in enterprise.facts
     }
-    return enterprise_id, values
 
 
-@router.post("/messages", response_model=AssistantReply, operation_id="sendAssistantMessage")
-def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply:
-    """一轮对话：只追问 / 只回执 / 出草稿。"""
-
-    identity = _identity(request)
-    text = (body.text or "").strip()
-    files = _repository(request).get_files(identity.user_id, body.file_ids)
-    if not text and not files:
-        raise ApiProblem(422, "VALIDATION_ERROR", "消息至少要包含文字或一个已上传的文件。")
-
-    # 文件里的文字并入这一轮：既能被引用，也能被 @ 整理读到。
-    file_text = "\n".join(item["text"] for item in files if item["text"])
-    composed = "\n".join(part for part in (text, file_text) if part)
-    if not composed:
-        return AssistantReply(
-            kind="clarification",
-            text="这几个文件里没有读到文字，请把关键内容贴进对话，或换一份更清晰的扫描件。",
-        )
-
-    repository = _repository(request)
-    history = repository.get_session(identity.user_id) or {"messages": []}
-    messages = [ConversationMessage(id=item["id"], text=item["text"]) for item in history["messages"] if item["role"] == "user"]
-    messages.append(ConversationMessage(id=body.client_message_id, text=composed))
-
-    enterprise_id, current_values = _enterprise_values(request, identity)
-    pages = [
+def _file_pages(files: list[dict[str, Any]]) -> list[FilePage]:
+    return [
         FilePage(
             file_id=str(item["id"]),
             name=item["file_name"],
@@ -104,41 +92,113 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
         for item in files
         for page in (item.get("pages") or [])
     ]
+
+
+def _historical_file_ids(messages: list[dict[str, Any]]) -> list[UUID]:
+    ids: list[UUID] = []
+    for message in messages:
+        for attachment in message.get("attachments") or []:
+            try:
+                ids.append(UUID(str(attachment.get("fileId"))))
+            except (TypeError, ValueError):
+                continue
+    return ids
+
+
+@router.post("/messages", response_model=AssistantReply, operation_id="sendAssistantMessage")
+def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply:
+    """一轮对话：只追问 / 只回执 / 出草稿。"""
+
+    identity = _identity_write(request)
+    repository = _repository(request)
+    text = (body.text or "").strip()
+    files = repository.get_files(identity.user_id, body.file_ids)
+    if not text and not files:
+        raise ApiProblem(422, "VALIDATION_ERROR", "消息至少要包含文字或一个已上传的文件。")
+
+    session_id, history = _session_of(repository, identity.user_id)
+
+    # 历史附件也要参与整理：先发文件、下一轮再 @，材料不能丢。
+    history_files = repository.get_files(identity.user_id, _historical_file_ids(history))
+    all_files = {str(item["id"]): item for item in [*history_files, *files]}
+    pages = _file_pages(list(all_files.values()))
+
+    # 原话与文件页分开：文件文字不再拼进消息文本，避免同一事实被抽两遍。
+    user_messages = [
+        ConversationMessage(id=item["id"], text=item["text"])
+        for item in history
+        if item["role"] == "user" and item.get("text")
+    ]
+    if text:
+        user_messages.append(ConversationMessage(id=body.client_message_id, text=text))
+
+    if not text and not pages:
+        reply = AssistantReply(
+            kind="clarification",
+            text="这几个文件里没有读到文字，请把关键内容贴进对话，或换一份更清晰的扫描件。",
+        )
+        _persist(
+            repository,
+            identity,
+            session_id,
+            body,
+            files,
+            reply,
+            model=getattr(getattr(request.app.state, "llm", None), "model_name", None),
+        )
+        return reply
+
+    enterprise_id, current_values = _enterprise_values(request, identity)
     llm_client = getattr(request.app.state, "llm", None)
     reply = build_reply(
-        text=composed if not text else text,
-        messages=messages,
+        text=text,
+        messages=user_messages if text else [],
         current_values=current_values,
         file_pages=pages,
         llm=llm_client,
     )
-    if reply.usage is not None:
-        # 每轮模型调用记一行账（不含原文与密钥），用于对账与限流。
-        repository.record_usage(
-            scope="assistant",
-            user_id=identity.user_id,
-            mode=reply.usage.mode,
-            model=getattr(llm_client, "model_name", None),
-            input_tokens=reply.usage.input_tokens,
-            output_tokens=reply.usage.output_tokens,
-            tokens_unknown=False,
-            elapsed_ms=0,
+    if not text and files and reply.kind == "reply" and not reply.items:
+        total_chars = sum(item["char_count"] for item in files)
+        reply = AssistantReply(
+            kind="reply",
+            text=(
+                f"已读取 {len(files)} 个文件（共 {total_chars} 字）。"
+                "可以说说想补哪些信息，或直接发送 @惠说惠做 整理。"
+            ),
+            usage=reply.usage,
         )
 
-    if enterprise_id is None:
-        # 未绑定企业时不生成草稿：引导去建号（第一阶段最小处理，见实施计划 §2.6）。
-        if reply.kind == "profile_draft":
-            reply = AssistantReply(
-                kind="reply",
-                text="当前账号还没有企业画像，先到『企业画像』页创建（名称、年度、地区、行业）。",
-            )
+    if enterprise_id is None and reply.kind == "profile_draft":
+        reply = AssistantReply(
+            kind="reply",
+            text="当前账号还没有企业画像，先到『企业画像』页创建（名称、年度、地区、行业）。",
+            usage=reply.usage,
+        )
 
+    _persist(
+        repository,
+        identity,
+        session_id,
+        body,
+        files,
+        reply,
+        model=getattr(llm_client, "model_name", None),
+    )
+    return reply
+
+
+def _persist(
+    repository, identity, session_id, body, files, reply: AssistantReply, *, model: str | None
+) -> None:
+    """把这一轮写回会话；会话版本对不上（期间被重置）就报 409，不写。"""
+
+    now = datetime.now(timezone.utc).isoformat()
     stored = [
         {
             "id": body.client_message_id,
             "role": "user",
-            "text": text or "（上传了文件）",
-            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "text": (body.text or "").strip() or "（上传了文件）",
+            "createdAt": now,
             "attachments": [
                 {"fileId": str(item["id"]), "name": item["file_name"]} for item in files
             ],
@@ -147,19 +207,37 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
             "id": f"{body.client_message_id}-reply",
             "role": "assistant",
             "text": reply.text,
-            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "createdAt": now,
             "attachments": [],
         },
     ]
-    repository.append_messages(identity.user_id, new_messages=stored)
-    return reply
+    try:
+        repository.append_messages(
+            identity.user_id, new_messages=stored, expected_session_id=session_id
+        )
+    except SessionStale:
+        raise ApiProblem(
+            409,
+            "SESSION_STALE",
+            "会话已被重置，这一轮的回复没有写入。请刷新后重试。",
+        ) from None
+    if reply.usage is not None:
+        repository.record_usage(
+            scope="assistant",
+            user_id=identity.user_id,
+            mode=reply.usage.mode,
+            model=model,
+            input_tokens=reply.usage.input_tokens,
+            output_tokens=reply.usage.output_tokens,
+            tokens_unknown=reply.usage.tokens_unknown,
+            elapsed_ms=reply.usage.elapsed_ms,
+        )
 
 
 @router.get("/session", response_model=AssistantSession, operation_id="getAssistantSession")
 def get_session(request: Request) -> AssistantSession:
-    identity = _identity(request)
-    row = _repository(request).get_session(identity.user_id)
-    messages = [] if row is None else row["messages"]
+    identity = _identity_read(request)
+    _, messages = _session_of(_repository(request), identity.user_id)
     return AssistantSession(
         messages=[AssistantSessionMessage.model_validate(item) for item in messages]
     )
@@ -167,7 +245,7 @@ def get_session(request: Request) -> AssistantSession:
 
 @router.post("/session/reset", status_code=204, operation_id="resetAssistantSession")
 def reset_session(request: Request) -> Response:
-    identity = _identity(request)
+    identity = _identity_write(request)
     _repository(request).reset_session(identity.user_id)
     return Response(status_code=204)
 
@@ -176,18 +254,18 @@ def reset_session(request: Request) -> Response:
 async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
     """上传一份材料：TXT / PDF 直接取文本，图片走 OCR（未配置则明确报错）。"""
 
-    identity = _identity(request)
+    identity = _identity_write(request)
+    repository = _repository(request)
+    session_id, _ = _session_of(repository, identity.user_id)
+
     name = (file.filename or "未命名").strip()
     suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if suffix not in ALLOWED_SUFFIXES:
-        raise ApiProblem(
-            422,
-            "UNSUPPORTED_FILE_TYPE",
-            "本期只支持 TXT、PDF 和图片文件。",
-        )
+        raise ApiProblem(422, "UNSUPPORTED_FILE_TYPE", "本期只支持 TXT、PDF 和图片文件。")
 
     raw = await file.read()
     warnings: list[str] = []
+    pages: list[dict[str, Any]] = []
 
     if suffix in IMAGE_SUFFIXES:
         client = getattr(request.app.state, "ocr", None)
@@ -245,8 +323,6 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
             for index, chunk in enumerate(chunks)
         ]
 
-        # 扫描页（没有文本层）在「有渲染组件 + 配了 OCR」时逐页识别；两者缺一就保持空页，
-        # 由下面统一判断给出「另存为图片」的提示——不假装能读。
         ocr_client = getattr(request.app.state, "ocr", None)
         if empty_pages and ocr_client is not None:
             from ..assistant.pdf_render import RendererUnavailable, render_page_png
@@ -279,14 +355,20 @@ async def upload_file(request: Request, file: UploadFile) -> AssistantFileInfo:
                 "请把相关页面另存为图片上传，或上传可直接复制文本的版本。",
             )
 
-    file_id = _repository(request).save_file(
-        identity.user_id,
-        name=name,
-        kind=kind,
-        text=text,
-        page_count=page_count,
-        pages=pages,
-    )
+    try:
+        file_id = repository.save_file(
+            identity.user_id,
+            name=name,
+            kind=kind,
+            text=text,
+            page_count=page_count,
+            pages=pages,
+            expected_session_id=session_id,
+        )
+    except SessionStale:
+        raise ApiProblem(
+            409, "SESSION_STALE", "会话已被重置，这个文件没有保存。请刷新后重试。"
+        ) from None
     return AssistantFileInfo(
         file_id=file_id,
         name=name,

@@ -1437,8 +1437,11 @@ class PolicyRepository:
             if row is None:
                 raise ApiProblem(404, "ENTERPRISE_NOT_FOUND", "没有找到对应的企业画像。")
 
-            self.lock_idempotency_key(conn, BATCH_SCOPE, idempotency_key)
-            existing = self.read_idempotent(BATCH_SCOPE, idempotency_key, connection=conn)
+            # 幂等作用域按企业隔离：两家企业用同一个键提交相同内容时，不能互相重放
+            # 对方的画像（M2 在 #92 复审 P1-1）。
+            batch_scope = f"{BATCH_SCOPE}:{enterprise_id}"
+            self.lock_idempotency_key(conn, batch_scope, idempotency_key)
+            existing = self.read_idempotent(batch_scope, idempotency_key, connection=conn)
             if existing is not None:
                 if existing["fingerprint"] != fingerprint:
                     raise ApiProblem(
@@ -1501,7 +1504,7 @@ class PolicyRepository:
                 "applied": applied,
             }
             self.save_idempotent(
-                BATCH_SCOPE,
+                batch_scope,
                 idempotency_key,
                 fingerprint,
                 payload,

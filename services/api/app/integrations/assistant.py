@@ -27,6 +27,10 @@ MAX_SESSION_CHARS = 50_000
 MAX_SESSION_MESSAGES = 400
 
 
+class SessionStale(Exception):
+    """会话在本次请求期间被重置（或换了会话版本）：旧请求不得写回。"""
+
+
 class AssistantRepository:
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -36,7 +40,8 @@ class AssistantRepository:
     def get_session(self, user_id: UUID) -> dict[str, Any] | None:
         with self._db.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                "SELECT messages, summary, updated_at FROM assistant_session WHERE user_id = %s",
+                "SELECT session_id, messages, summary, updated_at "
+                "FROM assistant_session WHERE user_id = %s",
                 (user_id,),
             )
             return cur.fetchone()
@@ -47,20 +52,36 @@ class AssistantRepository:
         *,
         new_messages: list[dict[str, Any]],
         summary: str | None = None,
+        expected_session_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """把新消息追加进会话，返回追加后的完整列表。
+        """把新消息追加进会话；会话版本对不上（例如中途被重置）就拒绝。
 
-        一账号一行：不存在就插，存在就在同一事务里读-改-写（行锁由 ``UPDATE`` 保证）。
+        一账号一行：不存在就插，存在就在同一事务里读-改-写（行锁由 ``FOR UPDATE`` 保证）。
+        插入/更新前先比对 ``expected_session_id``：请求开始时读到的是旧会话、期间用户点了
+        「新建对话」，这里必须失败而不是把内容写进新会话。
         """
+
+        from ..errors import ApiProblem
 
         with self._db.connection() as conn, conn.transaction():
             row = self._fetchone(
                 conn,
-                "SELECT messages FROM assistant_session WHERE user_id = %s FOR UPDATE",
+                "SELECT session_id, messages FROM assistant_session "
+                "WHERE user_id = %s FOR UPDATE",
                 (user_id,),
             )
+            current = str(row["session_id"]) if row else None
+            if current != expected_session_id:
+                raise SessionStale(current)
             messages = list(row["messages"]) if row else []
             messages.extend(new_messages)
+            total = sum(len(str(item.get("text", ""))) for item in messages)
+            if total > MAX_SESSION_CHARS:
+                raise ApiProblem(
+                    422,
+                    "SESSION_FULL",
+                    "会话已达上限，请新建对话后继续。",
+                )
             if summary is not None:
                 self._execute(
                     conn,
@@ -107,9 +128,18 @@ class AssistantRepository:
         text: str,
         page_count: int,
         pages: list[dict[str, Any]] | None = None,
+        expected_session_id: str | None = None,
     ) -> UUID:
         file_id = uuid4()
         with self._db.connection() as conn, conn.transaction():
+            row = self._fetchone(
+                conn,
+                "SELECT session_id FROM assistant_session WHERE user_id = %s FOR UPDATE",
+                (user_id,),
+            )
+            current = str(row["session_id"]) if row else None
+            if current != expected_session_id:
+                raise SessionStale(current)
             self._execute(
                 conn,
                 "INSERT INTO assistant_file "

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -62,6 +63,7 @@ class ModelUsageLike:
     prompt_tokens: int
     completion_tokens: int
     tokens_unknown: bool = False
+    elapsed_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +73,15 @@ class ModelExtraction:
 
 
 class ModelExtractionError(Exception):
-    """模型输出不可用（JSON 坏了、字段不合法、引文找不到）。调用方退回规则层。"""
+    """模型输出不可用（JSON 坏了、字段不合法、引文找不到）。调用方退回规则层。
+
+    ``usage`` 仍然带上：这次调用**已经发生并产生费用**，账要记，不能因为输出不合规就漏账。
+    """
+
+    def __init__(self, kind: str, usage: "ModelUsageLike | None" = None) -> None:
+        super().__init__(kind)
+        self.kind = kind
+        self.usage = usage
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -144,15 +154,25 @@ def extract_with_model(llm: Any, source: str) -> ModelExtraction:
     from ..errors import ApiProblem
     from ..integrations.llm import MODEL_UNAVAILABLE_MESSAGE  # noqa: F401 - 保持错误码一致
 
+    started = time.monotonic()
     try:
         result = llm.complete(system=SYSTEM_PROMPT, user=source, max_tokens=800)
     except ApiProblem:
-        raise ModelExtractionError("model unavailable") from None
-    payload = _parse_json(result.text)
-    candidates = _validated(payload, source)
+        raise ModelExtractionError(
+            "model unavailable",
+            ModelUsageLike(0, 0, tokens_unknown=True, elapsed_ms=int((time.monotonic() - started) * 1000)),
+        ) from None
+
     usage = ModelUsageLike(
         prompt_tokens=int(getattr(result, "prompt_tokens", 0) or 0),
         completion_tokens=int(getattr(result, "completion_tokens", 0) or 0),
         tokens_unknown=not getattr(result, "usage_known", True),
+        elapsed_ms=int((time.monotonic() - started) * 1000),
     )
+    try:
+        payload = _parse_json(result.text)
+        candidates = _validated(payload, source)
+    except ModelExtractionError as error:
+        # 把用量挂回异常：这次调用已经花了钱，账要记。
+        raise ModelExtractionError(error.kind, usage) from None
     return ModelExtraction(candidates=tuple(candidates), usage=usage)

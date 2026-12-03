@@ -51,6 +51,7 @@ MIGRATIONS=(
     017_model_usage
     018_assistant_session
     019_assistant_file_pages
+    020_assistant_session_version
 )
 
 # 只报变量名与原因：连接串里有口令，绝不能回显。

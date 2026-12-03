@@ -192,16 +192,22 @@ def apply_facts_batch(
 
     fingerprint = hashlib.sha256(
         json.dumps(
-            [
-                {
-                    "key": item.key,
-                    "value": item.value,
-                    "unit": item.unit,
-                    "start": item.period.start_date.isoformat(),
-                    "end": item.period.end_date.isoformat(),
-                }
-                for item in body.items
-            ],
+            {
+                # 企业 ID 与 source 都影响写入结果，必须进指纹：否则「同键同内容」的重放
+                # 判定会把不同企业、不同来源的请求当成同一批。
+                "enterprise": str(enterpriseId),
+                "items": [
+                    {
+                        "key": item.key,
+                        "value": item.value,
+                        "unit": item.unit,
+                        "start": item.period.start_date.isoformat(),
+                        "end": item.period.end_date.isoformat(),
+                        "source": item.source,
+                    }
+                    for item in body.items
+                ],
+            },
             ensure_ascii=False,
             sort_keys=True,
         ).encode("utf-8")

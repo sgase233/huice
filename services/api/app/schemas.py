@@ -367,6 +367,9 @@ class AssistantUsage(WireModel):
     mode: Literal["fixture", "deepseek", "rule"]
     input_tokens: int = 0
     output_tokens: int = 0
+    #: 上游没给用量时为真：此时两个计数只是占位，聚合时要与真实 0 分开。
+    tokens_unknown: bool = False
+    elapsed_ms: int = 0
 
 
 class AssistantReply(WireModel):
