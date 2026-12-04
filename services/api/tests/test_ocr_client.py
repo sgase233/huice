@@ -64,6 +64,47 @@ def test_signature_is_deterministic_and_field_sensitive():
     assert changed["Authorization"] != headers["Authorization"]
 
 
+#: 用华为官方 ``huaweicloudsdkcore`` 的 ``Signer`` 对下列同一入参算出的签名（离线对照）。
+#: 它特别容易踩的点：canonical URI 结尾的 ``/``。
+OFFICIAL_VECTOR = {
+    "ak": "HPUATESTAK0123456789",
+    "sk": "sk01234567890123456789012345678901234567",
+    "host": "ocr.cn-north-4.myhuaweicloud.com",
+    "uri": "/v2/11111111111111111111111111111111/ocr/web-image",
+    "body": b'{"image": "aGVsbG8="}',
+    "timestamp": "20261204T030405Z",
+    "signature": "d984a1dfddc6d0e62d5a88469147f42adf31d31d8af4cac048456c83d176c064",
+}
+
+
+@pytest.mark.parametrize("uri_suffix", ["", "/"])  # 结尾有没有斜杠结果都一样
+def test_the_signature_matches_the_official_sdk_vector(uri_suffix):
+    headers = sign_request(
+        ak=OFFICIAL_VECTOR["ak"],
+        sk=OFFICIAL_VECTOR["sk"],
+        method="POST",
+        host=OFFICIAL_VECTOR["host"],
+        uri=OFFICIAL_VECTOR["uri"] + uri_suffix,
+        body=OFFICIAL_VECTOR["body"],
+        content_type="application/json",
+        timestamp=OFFICIAL_VECTOR["timestamp"],
+    )
+
+    assert headers["Authorization"].rsplit("Signature=", 1)[1] == OFFICIAL_VECTOR["signature"]
+
+
+def test_the_request_path_sent_upstream_has_no_added_slash():
+    seen: dict = {}
+
+    def transport(url, body, headers, timeout):
+        seen["url"] = url
+        return 200, b'{"result":{"text":"ok"}}'
+
+    _client(transport).recognize(b"\x89PNG")
+
+    assert seen["url"].endswith("/ocr/web-image")
+
+
 def test_a_successful_call_returns_text_and_confidences():
     seen: dict = {}
 

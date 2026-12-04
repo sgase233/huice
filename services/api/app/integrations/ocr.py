@@ -31,6 +31,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import quote, unquote
 
 #: 传输层：``(url, body, headers, timeout) -> (status, bytes)``。测试注入假实现。
 Transport = Callable[[str, bytes, dict[str, str], float], tuple[int, bytes]]
@@ -72,6 +73,18 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _canonical_uri(uri: str) -> str:
+    """华为 APIG 的 canonical URI：逐段 URL 编码，**必须以 ``/`` 结尾**。
+
+    这条看似多余的结尾斜杠是华为规范的一部分（官方 ``huaweicloudsdkcore`` 的
+    ``Signer._process_canonical_uri`` 同样补斜杠）；漏掉它网关会回 401
+    ``verify ak sk signature fail``。注意只影响**签名串**，实际请求路径不变。
+    """
+
+    path = "/".join(quote(segment, safe="~") for segment in unquote(uri).split("/"))
+    return path if path.endswith("/") else path + "/"
+
+
 def sign_request(
     *,
     ak: str,
@@ -91,7 +104,7 @@ def sign_request(
     canonical_headers = f"content-type:{content_type}\nhost:{host}\nx-sdk-date:{timestamp}\n"
     signed_headers = "content-type;host;x-sdk-date"
     canonical_request = "\n".join(
-        [method, uri, "", canonical_headers, signed_headers, _sha256_hex(body)]
+        [method, _canonical_uri(uri), "", canonical_headers, signed_headers, _sha256_hex(body)]
     )
     string_to_sign = "\n".join(["SDK-HMAC-SHA256", timestamp, _sha256_hex(canonical_request.encode())])
     signature = hmac.new(sk.encode(), string_to_sign.encode(), hashlib.sha256).hexdigest()
