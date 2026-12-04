@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from ..domain.fact_labels import label_of, unit_label_of
+from ..domain.fact_labels import FACT_LABELS, label_of, unit_label_of
 from ..domain.industry_codes import search as search_industry
 from ..schemas import AssistantEvidence, AssistantItem, AssistantReply, AssistantUsage, Period
 
@@ -544,6 +544,189 @@ def _fresh_candidates(
     return [item for item in complete if from_this_turn(item) or _candidate_key(item) in pending]
 
 
+def _fresh_missing(
+    analysis: Analysis,
+    *,
+    current_message_id: str | None,
+    current_file_ids: set[str],
+) -> Candidate | None:
+    """本轮**新出现**的缺年度候选；历史遗留的 pending 不再拦截普通对话。
+
+    历史里有一条「研发费用 12 万元」没补年度时，用户下一句问「你能做什么」不应该再被
+    追问年度（M2 在 #92 复审 P1）。缺年度追问只对本轮新增的事实生效；历史 pending 仍可
+    在用户之后补年度时被回填成完整事实。
+    """
+
+    missing = [item for item in analysis.candidates if item.period is None]
+    if not missing:
+        return None
+    if current_message_id is None and not current_file_ids:
+        return missing[0]
+
+    def from_this_turn(item: Candidate) -> bool:
+        if item.message_id is not None:
+            return item.message_id == current_message_id
+        if item.file_id is not None:
+            return item.file_id in current_file_ids
+        return False
+
+    return next((item for item in missing if from_this_turn(item)), None)
+
+
+_AGENT_PROMPT = (
+    "你是「惠策协同」的企业画像整理助手。你可以调用后端工具，但必须只输出一个 JSON 对象，"
+    "不要解释、不要 markdown 代码块。\n\n"
+    "工具清单（说明书）：\n"
+    "1. build_profile_draft(items)\n"
+    "   用途：把已确认的企业画像字段整理成待保存草稿。\n"
+    "   何时调用：用户发送了「@惠说惠做」，且所有要入库的字段信息齐全。\n"
+    "   items 每项必须含：\n"
+    "   - key：字段键，只能取以下之一："
+    + "、".join(f"{key}（{label}）" for key, label in FACT_LABELS.items())
+    + "；\n"
+    "   - value：金额写成十进制字符串（如 \"120000.00\"），其余按原文；\n"
+    "   - unit：CNY / person / ratio / code / date / boolean 之一；\n"
+    "   - period：{\"startDate\": \"YYYY-MM-DD\", \"endDate\": \"YYYY-MM-DD\"}，只有年份时按全年；\n"
+    "   - quote：**逐字复制**用户原话或上传材料里的一整句，不得改写、不得拼接。\n"
+    "   调用前必须自查：缺 key/value/unit/period/quote 的字段不要放进 items；缺年度就用 "
+    "clarify 追问，不能猜。\n"
+    "2. clarify(question)\n"
+    "   用途：信息不齐全时向用户追问。\n\n"
+    "输出格式（二选一）：\n"
+    "{\"action\": \"build_profile_draft\", \"items\": [...]}\n"
+    "{\"action\": \"clarify\", \"question\": \"...\"}\n"
+)
+
+
+def _agent_summary(
+    llm,
+    *,
+    text: str,
+    messages: list[ConversationMessage],
+    file_pages: list[FilePage],
+    conversation: list[ConversationMessage] | None,
+    current_values: dict[tuple[str, str], object],
+) -> tuple[AssistantReply | None, object | None]:
+    """模型主导的 `@惠说惠做`：模型先判信息是否齐全，再调工具或追问。
+
+    返回 ``(reply, usage)``；解析失败返回 ``None``，由调用方退回规则三态（用量照带）。
+    """
+
+    from ..errors import ApiProblem
+    from .model import ModelExtractionError, ModelUsageLike, _parse_json, _validated
+
+    trimmed, trimmed_pages, _ = _within_budget(messages, file_pages)
+    source = "\n".join([item.text for item in trimmed] + [page.text for page in trimmed_pages])
+    if not source.strip():
+        return None, None
+
+    lines = [
+        ("助手" if getattr(item, "role", "user") == "assistant" else "用户") + "：" + item.text
+        for item in (conversation or [])[-6:]
+    ]
+    transcript = "\n".join(lines)
+    materials = "\n".join(
+        f"[{page.name} 第{page.page}页] {page.text}" for page in trimmed_pages
+    )
+    user = (
+        ("对话背景：\n" + transcript + "\n\n" if transcript else "")
+        + ("材料：\n" + materials + "\n\n" if materials else "")
+        + "本轮用户："
+        + text
+    )
+
+    try:
+        result = llm.complete(system=_AGENT_PROMPT, user=user, max_tokens=900)
+    except ApiProblem:
+        return None, ModelUsageLike(0, 0, tokens_unknown=True)
+
+    usage = ModelUsageLike(
+        prompt_tokens=int(getattr(result, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(result, "completion_tokens", 0) or 0),
+        tokens_unknown=not getattr(result, "usage_known", True),
+        elapsed_ms=int(getattr(result, "elapsed_ms", 0) or 0),
+    )
+    try:
+        payload = _parse_json(getattr(result, "text", "") or "")
+    except ModelExtractionError:
+        return None, usage
+
+    action = payload.get("action")
+    if action == "clarify":
+        question = str(payload.get("question") or "").strip()
+        if not question:
+            return None, usage
+        return (
+            AssistantReply(
+                kind="clarification",
+                text=question,
+                questions=[question],
+                usage=_usage_of_usage(usage),
+            ),
+            usage,
+        )
+
+    # 兼容只给 items 的旧输出（模型抽取路径），其余未知动作退回规则
+    if action not in (None, "build_profile_draft") or "items" not in payload:
+        return None, usage
+    try:
+        candidates = _validated(payload, source)
+    except ModelExtractionError:
+        return None, usage
+
+    located: list[Candidate] = []
+    for index, item in enumerate(candidates):
+        message_id = next(
+            (m.id for m in reversed(trimmed) if item.quote in m.text), None
+        )
+        file_id = page_no = None
+        if message_id is None:
+            for page in reversed(trimmed_pages):
+                if item.quote in page.text:
+                    file_id, page_no = page.file_id, page.page
+                    break
+        if message_id is None and file_id is None:
+            return None, usage
+        located.append(
+            Candidate(
+                key=item.key,
+                value=item.value,
+                quote=item.quote,
+                message_id=message_id,
+                file_id=file_id,
+                page=page_no,
+                start_date=item.start,
+                end_date=item.end,
+                unit=item.unit,
+                order=index,
+                seq=index,
+                pos=index,
+            )
+        )
+
+    complete = _dedupe(located)
+    if not complete:
+        return None, usage
+    items = [
+        _item(
+            item,
+            current_values.get(
+                (item.key, item.period.start_date.isoformat() if item.period else "")
+            ),
+        )
+        for item in complete
+    ]
+    return (
+        AssistantReply(
+            kind="profile_draft",
+            text="已整理出画像草稿，点击卡片核对并保存。",
+            items=items,
+            usage=_usage_of_usage(usage),
+        ),
+        usage,
+    )
+
+
 def _merge_reply_usage(*parts: AssistantUsage | None) -> AssistantUsage | None:
     """一轮里可能调用两次模型（抽取 + 对话），账要合并记，未知状态不能互相覆盖。"""
 
@@ -581,18 +764,45 @@ def build_reply(
     """
 
     summarising = wants_summary(text)
+
+    # `@惠说惠做`：模型拿着工具说明书先判信息是否齐全，再调工具出草稿（MCP 式）。
+    # 解析失败/模型不可用时退回下面的规则三态；那次调用的用量仍要回传。
+    agent_usage = None
+    if summarising and llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
+        agent_reply, agent_usage = _agent_summary(
+            llm,
+            text=text,
+            messages=messages,
+            file_pages=file_pages or [],
+            conversation=conversation,
+            current_values=current_values,
+        )
+        if agent_reply is not None:
+            return agent_reply
+
     analysis = None
     model_usage = None
     trimmed, trimmed_pages, truncated = _within_budget(messages, file_pages or [])
-    if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
+    if summarising and agent_usage is not None:
+        # 工具调用已经花过一次：退回规则层，不再额外调用抽取模型
+        analysis = analyse(messages, file_pages)
+        analysis.usage = agent_usage
+    elif llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
         analysis, model_usage = _model_analysis(llm, trimmed, trimmed_pages)
     if analysis is None:
         analysis = analyse(messages, file_pages)
         analysis.usage = model_usage
 
-    if analysis.missing_period is not None:
-        key = analysis.missing_period.key
-        name = label_of(key)
+    missing = _fresh_missing(
+        analysis,
+        current_message_id=current_message_id,
+        current_file_ids=set(current_file_ids or ()),
+    )
+    if missing is None and summarising:
+        # 用户明确要求整理时，历史里缺年度的事实也该先问清楚（不是普通提问）
+        missing = analysis.missing_period
+    if missing is not None:
+        name = label_of(missing.key)
         return AssistantReply(
             kind="clarification",
             text=f"这笔{name}属于哪个年度？请回复具体年度（例如“2026年”）。",

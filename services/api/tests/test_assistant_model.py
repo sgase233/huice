@@ -382,6 +382,175 @@ def test_two_model_calls_in_one_turn_are_recorded_together():
     assert reply.usage.output_tokens == 60
 
 
+class ToolLlm:
+    """按「工具说明书」协议回包：clarify 或 build_profile_draft。"""
+
+    mode = "deepseek"
+    model_name = "deepseek-chat"
+
+    def __init__(self, payload: str) -> None:
+        self.payload = payload
+        self.system_prompts: list[str] = []
+        self.user_prompts: list[str] = []
+
+    def complete(self, *, system, user, max_tokens):
+        self.system_prompts.append(system)
+        self.user_prompts.append(user)
+        return SimpleNamespace(
+            text=self.payload,
+            model="deepseek-chat",
+            prompt_tokens=9,
+            completion_tokens=4,
+            elapsed_ms=1,
+        )
+
+
+def test_the_agent_asks_before_building_a_draft():
+    """信息不齐时模型用 clarify 追问，不调用草稿工具（MCP 式流程）。"""
+
+    llm = ToolLlm('{"action": "clarify", "question": "研发费用属于哪个年度？"}')
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text="研发费用 12 万元")],
+        current_values={},
+        llm=llm,
+    )
+
+    assert reply.kind == "clarification"
+    assert reply.questions == ["研发费用属于哪个年度？"]
+    assert reply.items == []
+    assert "build_profile_draft" in llm.system_prompts[0]
+    assert reply.usage is not None and reply.usage.input_tokens == 9
+
+
+def test_the_agent_builds_the_draft_through_the_tool():
+    payload = json.dumps(
+        {
+            "action": "build_profile_draft",
+            "items": [
+                {
+                    "key": "rdExpense",
+                    "value": "120000.00",
+                    "unit": "CNY",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "2026 年研发费用 12 万元",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    llm = ToolLlm(payload)
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={("rdExpense", "2026-01-01"): "100000.00"},
+        llm=llm,
+        conversation=[
+            ConversationMessage(id="c0", text="我要整理画像"),
+            ConversationMessage(id="c0-reply", text="好的，请发送 @惠说惠做。", role="assistant"),
+        ],
+    )
+
+    assert reply.kind == "profile_draft"
+    [item] = reply.items
+    assert item.key == "rdExpense"
+    assert item.value == "120000.00"
+    assert item.current_value == "100000.00"
+    assert item.evidence[0].message_id == "c1"
+    # 说明书与对话背景一起给到模型
+    assert "助手：好的，请发送 @惠说惠做。" in llm.user_prompts[0]
+
+
+def test_the_agent_prompt_includes_uploaded_material():
+    """模型要能看到附件正文，才能从材料里取字段与逐字引文。"""
+
+    from app.assistant.service import FilePage
+
+    page = FilePage(
+        file_id="11111111-1111-4111-8111-111111111111",
+        name="财报.pdf",
+        page=2,
+        text="2026 年研发费用 12 万元",
+        order=1,
+    )
+    llm = ToolLlm('{"action": "clarify", "question": "还需要补充什么？"}')
+    build_reply(
+        text="@惠说惠做",
+        messages=[],
+        current_values={},
+        file_pages=[page],
+        llm=llm,
+    )
+
+    assert "材料：" in llm.user_prompts[0]
+    assert "[财报.pdf 第2页] 2026 年研发费用 12 万元" in llm.user_prompts[0]
+
+
+def test_an_invalid_tool_payload_falls_back_to_the_rules():
+    payload = json.dumps(
+        {
+            "action": "build_profile_draft",
+            "items": [
+                {
+                    "key": "rdExpense",
+                    "value": "120000.00",
+                    "unit": "CNY",
+                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                    "quote": "改写过的引文",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={},
+        llm=ToolLlm(payload),
+    )
+
+    # 引文校验失败：退回规则，但这次调用已经发生，用量要回传
+    assert reply.kind == "profile_draft"
+    assert {item.key for item in reply.items} == {"rdExpense", "revenue"}
+    assert reply.usage is not None and reply.usage.input_tokens == 9
+
+
+def test_a_question_after_an_incomplete_fact_reaches_the_model():
+    """历史里有缺年度的金额，也不能拦住普通提问（M2 在 #92 复审 P1）。"""
+
+    llm = ChatLlm("我可以帮你整理企业画像、查看政策要求。")
+    reply = build_reply(
+        text="请问你能做什么？",
+        messages=[
+            ConversationMessage(id="c1", text="研发费用 12 万元"),
+            ConversationMessage(id="c2", text="请问你能做什么？"),
+        ],
+        current_values={},
+        llm=llm,
+        current_message_id="c2",
+    )
+
+    assert reply.kind == "reply"
+    assert "年度" not in reply.text
+    assert "整理企业画像" in reply.text
+
+
+def test_the_pending_year_can_still_be_recorded_after_a_question():
+    reply = build_reply(
+        text="2026年",
+        messages=[
+            ConversationMessage(id="c1", text="研发费用 12 万元"),
+            ConversationMessage(id="c2", text="请问你能做什么？"),
+            ConversationMessage(id="c3", text="2026年"),
+        ],
+        current_values={},
+        current_message_id="c3",
+    )
+
+    assert reply.kind == "reply"
+    assert "已记录研发费用" in reply.text
+
+
 def test_unknown_usage_is_not_dropped_when_merging():
     from app.assistant.service import _merge_reply_usage
     from app.schemas import AssistantUsage

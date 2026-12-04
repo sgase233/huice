@@ -172,6 +172,86 @@ def test_a_follow_up_question_sees_the_assistant_answer(app, assistant):
     assert "刚才你说的第二项怎么准备？" in llm.chat_prompts[-1]
 
 
+def test_mention_with_a_historical_missing_year_still_asks(app, assistant):
+    """用户明确要求整理时，历史里缺年度的金额仍要追问，而不是笼统引导。"""
+
+    client = _login(app, "assistant.mention.pending")
+
+    _send(client, "研发费用 12 万元", message_id="c1")
+    response = _send(client, "@惠说惠做", message_id="c2")
+
+    body = response.json()
+    assert body["kind"] == "clarification"
+    assert "年度" in body["text"]
+
+
+def test_the_model_drives_the_draft_with_a_tool_call(app, assistant):
+    """`@惠说惠做` 走「模型 + 工具说明书」：模型先判齐全，再调工具出草稿。"""
+
+    from datetime import date, datetime, timezone
+
+    payload = (
+        '{"action": "build_profile_draft", "items": [{"key": "rdExpense", '
+        '"value": "120000.00", "unit": "CNY", '
+        '"period": {"startDate": "2026-01-01", "endDate": "2026-12-31"}, '
+        '"quote": "2026年研发费用12万元"}]}'
+    )
+
+    class AgentLlm:
+        mode = "deepseek"
+        model_name = "deepseek-chat"
+
+        def __init__(self) -> None:
+            self.systems: list[str] = []
+
+        def complete(self, *, system, user, max_tokens):
+            self.systems.append(system)
+            return SimpleNamespace(
+                text=payload,
+                model="deepseek-chat",
+                prompt_tokens=7,
+                completion_tokens=5,
+                elapsed_ms=1,
+            )
+
+    llm = AgentLlm()
+    app.state.llm = llm
+    enterprise_id = uuid4()
+    client = _login(app, "assistant.agent", enterprise_id=enterprise_id)
+    app.state.repository.get_enterprise = lambda _id: SimpleNamespace(
+        facts=[
+            SimpleNamespace(
+                key="rdExpense",
+                value="100000.00",
+                period=SimpleNamespace(start_date=date(2026, 1, 1)),
+            )
+        ]
+    )
+    assistant.messages.append(
+        {
+            "id": "m1",
+            "role": "user",
+            "text": "2026年研发费用12万元",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "attachments": [],
+        }
+    )
+
+    response = _send(client, "@惠说惠做", message_id="c2")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["kind"] == "profile_draft"
+    [item] = body["items"]
+    assert item["key"] == "rdExpense"
+    assert item["value"] == "120000.00"
+    assert item["currentValue"] == "100000.00"
+    assert item["evidence"][0]["messageId"] == "m1"
+    # 说明书确实随请求下发，账本记下这次调用
+    assert "build_profile_draft" in llm.systems[-1]
+    assert assistant.usage_rows[-1]["input_tokens"] == 7
+
+
 def test_a_question_after_a_recorded_fact_is_answered(app, assistant):
     """先报画像信息、再提问：第二轮不能再回「已记录」（M2 在 #92 复审 P1）。"""
 
