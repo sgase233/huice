@@ -10,7 +10,7 @@ test('主题切换覆盖首页和工作台，并在刷新及页面跳转后保�
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: '切换深色模式' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(page.locator('.home')).toHaveCSS('background-color', 'rgb(23, 23, 23)');
+  await expect(page.locator('.hd')).toHaveCSS('background-color', 'rgb(23, 23, 23)');
   await page.reload();
   await expect(page.getByRole('button', { name: '切换浅色模式' })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/#enterprise');

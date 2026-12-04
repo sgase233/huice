@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 test.beforeEach(async ({ page }) => { await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'reviewer-test', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } })); });
 
-for (const entry of [{ link: '开始使用工作台', target: /#enterprise$/ }]) {
+for (const entry of [{ link: '登录', target: /#enterprise$/ }]) {
   test(`首页与工作台之间淡出淡入：${entry.link}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.addInitScript(() => {
@@ -33,7 +33,7 @@ for (const entry of [{ link: '开始使用工作台', target: /#enterprise$/ }])
 test('减少动态效果时直接切换首页与工作台', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
-  await page.getByRole('link', { name: /开始使用工作台/ }).click();
+  await page.getByRole('link', { name: /登录/ }).click();
   await expect(page.getByRole('heading', { name: '先把企业情况说清楚' })).toBeVisible();
   expect(await page.evaluate(() => document.getElementById('root')!.getAnimations().length)).toBe(0);
 });
@@ -60,9 +60,11 @@ test('审核未保存内容时确认一次后返回首页', async ({ page }) => 
 
 test('浏览器后退从工作台回到首页时仍能正常显示', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: /开始使用工作台/ }).click();
+  await page.getByRole('link', { name: /登录/ }).click();
   await expect(page.getByRole('heading', { name: '先把企业情况说清楚' })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', { name: /看懂政策/ })).toBeVisible();
   await expect(page.locator('#root')).toHaveCSS('opacity', '1');
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: '先把企业情况说清楚' })).toBeVisible();
 });

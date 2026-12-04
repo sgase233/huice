@@ -5,4 +5,9 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/theme.css';
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
+import HomePage from './pages/HomePage';
+const page = /^\/demo\/home\/?$/.test(location.pathname)
+  ? <HomePage />
+  : <App />;
+
+createRoot(document.getElementById('root')!).render(<React.StrictMode>{page}</React.StrictMode>);
