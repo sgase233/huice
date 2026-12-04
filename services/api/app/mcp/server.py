@@ -223,6 +223,8 @@ def _context_year(source: str, quote: str) -> int | None:
     """
 
     current: int | None = None
+    seen: set[int | None] = set()
+    matched = False
     for raw in re.split(r"[。；;\n]", source):
         sentence = raw.strip()
         if not sentence:
@@ -230,11 +232,18 @@ def _context_year(source: str, quote: str) -> int | None:
         # 日期值里的年份（2020年1月1日）不是期间，先抹掉再找期间年份
         years = [int(match.group(1)) for match in _YEAR_RE.finditer(_strip_dates(sentence))]
         if quote in sentence or sentence in quote:
-            return years[-1] if years else current
+            matched = True
+            seen.add(years[-1] if years else current)
         if years:
             current = years[-1]
 
-    position = source.find(quote)
+    if matched:
+        # 同一引文出现多次且年份不一致：期间归属有歧义，退回让规则层按顺序处理
+        if len(seen) == 1:
+            return next(iter(seen))
+        return None
+
+    position = source.rfind(quote)
     if position >= 0:
         years = [
             int(match.group(1))

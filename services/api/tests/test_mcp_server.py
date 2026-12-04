@@ -296,6 +296,33 @@ def test_a_region_code_matching_the_quote_is_accepted():
     assert item["value"] == "440300"
 
 
+def test_a_repeated_quote_with_different_years_is_ambiguous():
+    """同一引文出现两次、年份不同：期间归属有歧义，拒绝（M2 在 #92 复审 P2）。"""
+
+    source = "2024年。员工人数30人。2026年。员工人数30人"
+    item = _person_item(
+        quote="员工人数30人",
+        period={"startDate": "2024-01-01", "endDate": "2024-12-31"},
+    )
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
+def test_a_repeated_quote_with_the_same_year_is_accepted():
+    source = "2024年。员工人数30人。2024年。员工人数30人"
+    item = _person_item(
+        quote="员工人数30人",
+        period={"startDate": "2024-01-01", "endDate": "2024-12-31"},
+    )
+
+    result = client.call_tool(
+        "build_profile_draft", {"source": source, "items": [item]}
+    )
+
+    assert result["count"] == 1
+
+
 def test_a_person_value_must_come_from_the_quote():
     """引文指向研发活动那句时，不能拿另一句的员工人数（M2 在 #92 复审 P2）。"""
 

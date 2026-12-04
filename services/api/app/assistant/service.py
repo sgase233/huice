@@ -629,7 +629,17 @@ def _agent_summary(
         return None, None
 
     trimmed, trimmed_pages, truncated = _within_budget(messages, file_pages)
-    source = "\n".join([item.text for item in trimmed] + [page.text for page in trimmed_pages])
+
+    # 与规则层同一个顺序：轮次 → 消息优先 → 文件次序 → 页码。直接「消息全部在前、
+    # 文件全部在后」会把交错场景的上下文年份排错（MCP 的期间校验依赖这个顺序）。
+    blocks: list[tuple[tuple[int, int, int, int], str]] = []
+    for index, item in enumerate(trimmed):
+        order = item.order if item.order is not None else index
+        blocks.append(((order, 0, 0, 0), item.text))
+    for file_index, page in enumerate(trimmed_pages):
+        blocks.append(((page.order, 1, file_index, page.page), page.text))
+    blocks.sort(key=lambda block: block[0])
+    source = "\n".join(text for _, text in blocks)
     if not source.strip():
         return None, None
 
