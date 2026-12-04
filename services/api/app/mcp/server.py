@@ -49,20 +49,21 @@ _RATIO_HINTS: tuple[str, ...] = (
 
 
 def _clause_values(
-    source: str,
+    text: str,
     hints: tuple[str, ...],
     pattern: re.Pattern,
     transform,
+    fallback_year: int | None = None,
 ) -> list[tuple[int | None, object]]:
     """按「分句 → 字段关键词 → 年份」收集值，返回 ``(年份, 值)`` 列表。
 
-    年份优先取分句里明确写的，其次取所在句子，最后沿用前面最近提到的年份；
-    完全没有年份的记为 ``None``，由调用方当成「无法确认」。
+    只在给定的 ``text``（模型引文）里找值，避免把别的句子的数字算进来；
+    年份优先取分句里明确写的，其次取所在句子，最后用上下文年份 ``fallback_year``。
     """
 
     pairs: list[tuple[int | None, object]] = []
-    current: int | None = None
-    for sentence in re.split(r"[。；;\n]", source):
+    current: int | None = fallback_year
+    for sentence in re.split(r"[。；;\n]", text):
         stripped_sentence = _strip_dates(sentence)
         years = [int(m.group(1)) for m in _YEAR_RE.finditer(stripped_sentence)]
         sentence_year = years[-1] if years else current
@@ -190,12 +191,14 @@ def _confirmed_boolean(key: str, text: str) -> bool | None:
     return None
 
 
-def _boolean_values(source: str, key: str) -> list[tuple[int | None, bool]]:
-    """按分句 + 年份收集布尔值，避免同一段话里不同年度的说法互相覆盖。"""
+def _boolean_values(
+    text: str, key: str, fallback_year: int | None = None
+) -> list[tuple[int | None, bool]]:
+    """按分句 + 年份收集引文里的布尔值，避免不同年度/不同句子的说法互相覆盖。"""
 
     values: list[tuple[int | None, bool]] = []
-    current: int | None = None
-    for sentence in re.split(r"[。；;\n]", source):
+    current: int | None = fallback_year
+    for sentence in re.split(r"[。；;\n]", text):
         stripped_sentence = _strip_dates(sentence)
         years = [int(m.group(1)) for m in _YEAR_RE.finditer(stripped_sentence)]
         sentence_year = years[-1] if years else current
@@ -343,6 +346,7 @@ def _check_against_source(candidates, source: str) -> None:
             and (candidate.quote in item.quote or item.quote in candidate.quote)
         ]
         reference = related[-1] if related else None
+        context_year = _context_year(source, item.quote)
 
         if reference is not None:
             if str(reference.value) != str(item.value):
@@ -351,10 +355,11 @@ def _check_against_source(candidates, source: str) -> None:
             raise ToolError("value_not_confirmed")
         elif item.key in _PERSON_KEYS:
             pairs = _clause_values(
-                source,
+                item.quote,
                 _PERSON_HINTS,
                 re.compile(r"(\d+)\s*人"),
                 lambda match: int(match.group(1)),
+                fallback_year=context_year,
             )
             matching = [value for year, value in pairs if year == item.start.year]
             if len(matching) != 1:
@@ -381,7 +386,7 @@ def _check_against_source(candidates, source: str) -> None:
         elif item.key in _BOOLEAN_KEYS:
             if not isinstance(item.value, bool):
                 raise ToolError("value_not_confirmed")
-            pairs = _boolean_values(source, item.key)
+            pairs = _boolean_values(item.quote, item.key, context_year)
             matching = [value for year, value in pairs if year == item.start.year]
             if len(matching) != 1:
                 raise ToolError("value_not_confirmed")
@@ -389,10 +394,11 @@ def _check_against_source(candidates, source: str) -> None:
                 raise ToolError("value_mismatch")
         elif item.key in _RATIO_KEYS:
             pairs = _clause_values(
-                source,
+                item.quote,
                 _RATIO_HINTS,
                 re.compile(r"(\d+(?:\.\d+)?)\s*%"),
                 lambda match: Decimal(match.group(1)) / Decimal(100),
+                fallback_year=context_year,
             )
             matching = [value for year, value in pairs if year == item.start.year]
             if len(matching) != 1:
@@ -415,7 +421,6 @@ def _check_against_source(candidates, source: str) -> None:
         }
         if item.key in _DATE_KEYS:
             # 日期值里的年份不是期间：期间只看上下文（M2 在 #92 复审 P1）
-            context_year = _context_year(source, item.quote)
             if context_year is None:
                 raise ToolError("period_not_confirmed")
             if not _is_full_year(item.start, item.end, context_year):
@@ -438,7 +443,6 @@ def _check_against_source(candidates, source: str) -> None:
                 raise ToolError("period_mismatch")
         else:
             # 引文没写年份：只能靠上下文；上下文也没有年份就拒绝猜期间
-            context_year = _context_year(source, item.quote)
             if context_year is None:
                 raise ToolError("period_not_confirmed")
             if not _is_full_year(item.start, item.end, context_year):

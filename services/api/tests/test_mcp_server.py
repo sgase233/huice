@@ -296,6 +296,32 @@ def test_a_region_code_matching_the_quote_is_accepted():
     assert item["value"] == "440300"
 
 
+def test_a_person_value_must_come_from_the_quote():
+    """引文指向研发活动那句时，不能拿另一句的员工人数（M2 在 #92 复审 P2）。"""
+
+    source = "2026年员工人数30人。2026年公司开展研发活动"
+    item = _person_item(quote="2026年公司开展研发活动")
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
+def test_a_boolean_value_must_come_from_the_quote():
+    source = "2026年公司开展研发活动。2026年员工人数30人"
+    item = _activity_item(quote="2026年员工人数30人", value=True)
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
+def test_a_ratio_value_must_come_from_the_quote():
+    source = "2026年研发费用占营业收入比例8%。2026年公司开展研发活动"
+    item = _ratio_item(quote="2026年公司开展研发活动")
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
 def test_multiple_facts_are_validated_together():
     """多条事实一起校验时不能互相覆盖中间状态（M2 在 #92 复审 P1）。"""
 
