@@ -35,6 +35,10 @@ MIGRATION_IDS = (
     "014_discovery_manual_trigger",
     "015_discovery_queued_run",
     "016_discovery_never_started",
+    "017_model_usage",
+    "018_assistant_session",
+    "019_assistant_file_pages",
+    "020_assistant_session_version",
 )
 
 #: 含空格与 ``$``：若脚本用 ``$(...)`` 直接拼命令行，这个值会被拆成多个参数或被展开。
