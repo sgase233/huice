@@ -40,6 +40,8 @@ SUMMARIZE_MENTION = "@惠说惠做"
 #: 「12 万元」「3 亿元」这类金额；单位只收这三种，其余交给追问。
 _AMOUNT = re.compile(r"(?P<num>-?\d+(?:\.\d+)?)\s*(?P<unit>亿元|万元|元)")
 _YEAR = re.compile(r"(?P<year>20\d{2})\s*年")
+#: 金额后面「是/属于/为 YYYY 年」的明确关联（「12 万元是 2026 年的」）。
+_YEAR_LINK = re.compile(r"^\s*(?:是|属于|为)\s*(?P<year>20\d{2})\s*年")
 _SENTENCE_SPLIT = re.compile("[。；;\n]")
 
 #: 字段关键词 → FactKey。顺序有意义：「研发费用占营业收入比例」要先于「研发费用」。
@@ -84,6 +86,8 @@ class Candidate:
     #: 在「句子流」里的位置：同一条消息内的两句话靠它比较先后，
     #: 否则同消息里的更正会被当成并列而保留旧值（M2 在 #92 复审 P1）。
     seq: int = 0
+    #: 在句内的字符位置：同一句话里「12 万元，更正为 15 万元」也要按先后取后者。
+    pos: int = 0
 
     @property
     def period(self) -> Period | None:
@@ -234,11 +238,18 @@ def analyse(
                 year_events.append((position, value_year))
             analysis.year = sentence_year
 
-        def nearest_year(offset: int) -> int | None:
-            before = [item for item in years_in_sentence if item[0] <= offset]
+        def year_for_amount(match_start: int, match_end: int) -> int | None:
+            """金额的年度：先看后面有没有「是/属于/为 YYYY 年」的明确关联，
+            再看前面最近的年份，最后看后面最近的年份。"""
+
+            suffix = sentence[match_end : match_end + 12]
+            linked = _YEAR_LINK.search(suffix)
+            if linked is not None:
+                return int(linked.group("year"))
+            before = [item for item in years_in_sentence if item[0] <= match_start]
             if before:
                 return max(before)[1]
-            after = [item for item in years_in_sentence if item[0] > offset]
+            after = [item for item in years_in_sentence if item[0] > match_start]
             return min(after)[1] if after else None
 
         for amount_match in _AMOUNT.finditer(sentence):
@@ -249,7 +260,7 @@ def analyse(
             key = _key_for(prefix) or _key_for(sentence)
             if key is None:
                 continue
-            own_year = nearest_year(amount_match.start())
+            own_year = year_for_amount(amount_match.start(), amount_match.end())
             analysis.candidates.append(
                 Candidate(
                     key=key,
@@ -261,6 +272,7 @@ def analyse(
                     year=own_year or current_year,
                     order=order,
                     seq=position,
+                    pos=amount_match.start(),
                 )
             )
             if own_year is None and current_year is None:
@@ -280,6 +292,7 @@ def analyse(
                     year=sentence_year or current_year,
                     order=order,
                     seq=position,
+                    pos=0,
                 )
             )
             if sentence_year is None and current_year is None:
@@ -302,6 +315,7 @@ def analyse(
                     unit=item.unit,
                     order=item.order,
                     seq=item.seq,
+                    pos=item.pos,
                 )
 
     for item in analysis.candidates:
@@ -410,9 +424,9 @@ def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
         current = best.get(key)
         if current is None:
             best[key] = item
-        elif (item.order, item.seq) > (current.order, current.seq):
+        elif (item.order, item.seq, item.pos) > (current.order, current.seq, current.pos):
             best[key] = item
-        elif (item.order, item.seq) == (current.order, current.seq):
+        elif (item.order, item.seq, item.pos) == (current.order, current.seq, current.pos):
             if current.file_id is None and item.file_id is not None:
                 best[key] = item
     return list(best.values())
@@ -476,6 +490,7 @@ def _model_analysis(
                 unit=item.unit,
                 order=order_index,
                 seq=order_index,
+                pos=order_index,
             )
         )
     analysis.usage = extraction.usage

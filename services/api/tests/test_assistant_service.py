@@ -343,3 +343,23 @@ def test_each_amount_takes_the_year_next_to_it():
     items = {item.key: item for item in reply.items}
     assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
     assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
+
+def test_a_correction_within_one_sentence_wins_by_position():
+    """同一句话里「12 万元，更正为 15 万元」：按句内位置取后者。"""
+
+    text = "2026年研发费用12万元，更正为15万元"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    [item] = reply.items
+    assert item.value == "150000.00"
+
+
+def test_a_year_after_the_amount_is_linked_when_explicit():
+    """「研发费用12万元是2026年的」：落在金额后面的年份也要用上。"""
+
+    text = "2024年营业收入20万元，研发费用12万元是2026年的"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    items = {item.key: item for item in reply.items}
+    assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
+    assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
