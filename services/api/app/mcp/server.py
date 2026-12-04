@@ -40,18 +40,92 @@ _ISO_DATE_RE = re.compile(r"(20\d{2})-(\d{1,2})-(\d{1,2})")
 _CN_DATE_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 
 
-def _confirmed_dates(text: str) -> set[str]:
-    """原文里出现的完整日期（统一成 ``YYYY-MM-DD``）。"""
+#: 同一句里可能有多个数值：按分句 + 字段关键词 + 年份确定某个值属于哪个字段。
+_PERSON_HINTS: tuple[str, ...] = (r"员工", r"职工", r"从业人数", r"期末员工")
+_RATIO_HINTS: tuple[str, ...] = (r"研发费用", r"研发投入")
 
-    dates: set[str] = set()
+
+def _clause_values(
+    source: str,
+    hints: tuple[str, ...],
+    pattern: re.Pattern,
+    transform,
+) -> list[tuple[int | None, object]]:
+    """按「分句 → 字段关键词 → 年份」收集值，返回 ``(年份, 值)`` 列表。
+
+    年份优先取分句里明确写的，其次取所在句子，最后沿用前面最近提到的年份；
+    完全没有年份的记为 ``None``，由调用方当成「无法确认」。
+    """
+
+    pairs: list[tuple[int | None, object]] = []
+    current: int | None = None
+    for sentence in re.split(r"[。；;\n]", source):
+        stripped_sentence = _strip_dates(sentence)
+        years = [int(m.group(1)) for m in _YEAR_RE.finditer(stripped_sentence)]
+        sentence_year = years[-1] if years else current
+        for clause in _CLAUSE_SPLIT.split(sentence):
+            if not any(re.search(hint, clause) for hint in hints):
+                continue
+            clause_years = [
+                int(m.group(1)) for m in _YEAR_RE.finditer(_strip_dates(clause))
+            ]
+            year = clause_years[-1] if clause_years else sentence_year
+            for match in pattern.finditer(clause):
+                pairs.append((year, transform(match)))
+        if years:
+            current = years[-1]
+    return pairs
+
+
+#: 同一句里可能有多条日期事实：按分句 + 字段关键词确定某个日期属于哪个字段。
+#: 没有关键词可区分的分句不能把日期算给任何字段（M2 在 #92 复审 P1）。
+_DATE_FIELD_HINTS: dict[str, tuple[str, ...]] = {
+    "establishedDate": (r"成立", r"注册", r"设立", r"创立"),
+    "specificMarketSince": (r"细分市场", r"开始经营", r"开始从事", r"进入.{0,6}细分市场"),
+}
+_CLAUSE_SPLIT = re.compile(r"[，,、；;。\n]")
+
+
+def _date_spans(text: str) -> list[tuple[str, int, int]]:
+    """完整日期及其在文本里的区间（统一成 ``YYYY-MM-DD``）。"""
+
+    spans: list[tuple[str, int, int]] = []
     for pattern in (_ISO_DATE_RE, _CN_DATE_RE):
         for match in pattern.finditer(text):
             year, month, day = (int(part) for part in match.groups())
             try:
-                dates.add(date(year, month, day).isoformat())
+                iso = date(year, month, day).isoformat()
             except ValueError:
                 continue
-    return dates
+            spans.append((iso, match.start(), match.end()))
+    return spans
+
+
+def _confirmed_dates(text: str) -> set[str]:
+    return {iso for iso, _, _ in _date_spans(text)}
+
+
+def _strip_dates(text: str) -> str:
+    """把完整日期抹掉，避免「2020年1月1日」里的 2020 被当成期间年份。"""
+
+    chars = list(text)
+    for _, start, end in _date_spans(text):
+        for index in range(start, end):
+            chars[index] = " "
+    return "".join(chars)
+
+
+def _dates_for_field(key: str, text: str) -> set[str]:
+    """只保留与本字段关键词同分句的日期；无法归属的日期不算数。"""
+
+    hints = _DATE_FIELD_HINTS.get(key)
+    if not hints:
+        return set()
+    found: set[str] = set()
+    for clause in _CLAUSE_SPLIT.split(text):
+        if any(re.search(pattern, clause) for pattern in hints):
+            found |= _confirmed_dates(clause)
+    return found
 
 #: 每个布尔字段的 (否定说法, 肯定说法, 是否先判否定)。
 #: 「没有开展研发」里同时含「开展研发」，所以否定必须先判；「无不良记录」里含「不良记录」，
@@ -113,6 +187,28 @@ def _confirmed_boolean(key: str, text: str) -> bool | None:
     return None
 
 
+def _boolean_values(source: str, key: str) -> list[tuple[int | None, bool]]:
+    """按分句 + 年份收集布尔值，避免同一段话里不同年度的说法互相覆盖。"""
+
+    values: list[tuple[int | None, bool]] = []
+    current: int | None = None
+    for sentence in re.split(r"[。；;\n]", source):
+        stripped_sentence = _strip_dates(sentence)
+        years = [int(m.group(1)) for m in _YEAR_RE.finditer(stripped_sentence)]
+        sentence_year = years[-1] if years else current
+        for clause in _CLAUSE_SPLIT.split(sentence):
+            truth = _confirmed_boolean(key, clause)
+            if truth is None:
+                continue
+            clause_years = [
+                int(m.group(1)) for m in _YEAR_RE.finditer(_strip_dates(clause))
+            ]
+            values.append((clause_years[-1] if clause_years else sentence_year, truth))
+        if years:
+            current = years[-1]
+    return values
+
+
 def _context_year(source: str, quote: str) -> int | None:
     """引文没写年份时，按会话顺序找它「最近一次提到的年份」。
 
@@ -125,7 +221,8 @@ def _context_year(source: str, quote: str) -> int | None:
         sentence = raw.strip()
         if not sentence:
             continue
-        years = [int(match.group(1)) for match in _YEAR_RE.finditer(sentence)]
+        # 日期值里的年份（2020年1月1日）不是期间，先抹掉再找期间年份
+        years = [int(match.group(1)) for match in _YEAR_RE.finditer(_strip_dates(sentence))]
         if quote in sentence or sentence in quote:
             return years[-1] if years else current
         if years:
@@ -133,7 +230,10 @@ def _context_year(source: str, quote: str) -> int | None:
 
     position = source.find(quote)
     if position >= 0:
-        years = [int(match.group(1)) for match in _YEAR_RE.finditer(source[:position])]
+        years = [
+            int(match.group(1))
+            for match in _YEAR_RE.finditer(_strip_dates(source[:position]))
+        ]
         if years:
             return years[-1]
     return None
@@ -247,15 +347,20 @@ def _check_against_source(candidates, source: str) -> None:
         elif item.key in _CNY_KEYS:
             raise ToolError("value_not_confirmed")
         elif item.key in _PERSON_KEYS:
-            match = re.search(r"(\d+)\s*人", item.quote)
-            if match is None:
+            pairs = _clause_values(
+                source,
+                _PERSON_HINTS,
+                re.compile(r"(\d+)\s*人"),
+                lambda match: int(match.group(1)),
+            )
+            expected = [value for year, value in pairs if year == item.start.year]
+            if len(expected) != 1:
                 raise ToolError("value_not_confirmed")
             try:
-                confirmed = int(match.group(1))
                 given = int(str(item.value))
             except ValueError:
                 raise ToolError("value_not_confirmed") from None
-            if given != confirmed:
+            if given != expected[0]:
                 raise ToolError("value_mismatch")
         elif item.key == "industry":
             hits = search_industry(item.quote, limit=2)
@@ -266,31 +371,46 @@ def _check_against_source(candidates, source: str) -> None:
         elif item.key in _BOOLEAN_KEYS:
             if not isinstance(item.value, bool):
                 raise ToolError("value_not_confirmed")
-            confirmed_bool = _confirmed_boolean(item.key, item.quote)
-            if confirmed_bool is None:
+            pairs = _boolean_values(source, item.key)
+            expected = [value for year, value in pairs if year == item.start.year]
+            if len(expected) != 1:
                 raise ToolError("value_not_confirmed")
-            if confirmed_bool is not item.value:
+            if expected[0] is not item.value:
                 raise ToolError("value_mismatch")
         elif item.key in _RATIO_KEYS:
-            match = re.search(r"(\d+(?:\.\d+)?)\s*%", item.quote)
-            if match is None:
+            pairs = _clause_values(
+                source,
+                _RATIO_HINTS,
+                re.compile(r"(\d+(?:\.\d+)?)\s*%"),
+                lambda match: Decimal(match.group(1)) / Decimal(100),
+            )
+            expected = [value for year, value in pairs if year == item.start.year]
+            if len(expected) != 1:
                 raise ToolError("value_not_confirmed")
             try:
-                expected_ratio = Decimal(match.group(1)) / Decimal(100)
                 given_ratio = Decimal(str(item.value))
             except (InvalidOperation, ValueError):
                 raise ToolError("value_not_confirmed") from None
-            if given_ratio != expected_ratio:
+            if given_ratio != expected[0]:
                 raise ToolError("value_mismatch")
         elif item.key in _DATE_KEYS:
-            confirmed_dates = _confirmed_dates(item.quote)
-            if not confirmed_dates:
+            confirmed_dates = _dates_for_field(item.key, item.quote)
+            if len(confirmed_dates) != 1:
                 raise ToolError("value_not_confirmed")
             if str(item.value) not in confirmed_dates:
                 raise ToolError("value_mismatch")
 
-        years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
-        if reference is not None and reference.period is not None:
+        years = {
+            int(match.group(1)) for match in _YEAR_RE.finditer(_strip_dates(item.quote))
+        }
+        if item.key in _DATE_KEYS:
+            # 日期值里的年份不是期间：期间只看上下文（M2 在 #92 复审 P1）
+            context_year = _context_year(source, item.quote)
+            if context_year is None:
+                raise ToolError("period_not_confirmed")
+            if not _is_full_year(item.start, item.end, context_year):
+                raise ToolError("period_mismatch")
+        elif reference is not None and reference.period is not None:
             if (
                 item.start != reference.period.start_date
                 or item.end != reference.period.end_date

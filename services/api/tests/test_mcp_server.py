@@ -227,6 +227,26 @@ def test_a_boolean_that_contradicts_the_quote_is_rejected():
     assert caught.value.kind == "tool_error"
 
 
+def test_a_boolean_is_matched_to_its_own_year():
+    source = "2024年开展研发活动，2026年没有开展研发活动"
+
+    wrong_year = _activity_item(
+        quote=source,
+        value=False,
+        period={"startDate": "2024-01-01", "endDate": "2024-12-31"},
+    )
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [wrong_year]})
+
+    right_year = _activity_item(quote=source, value=False)
+    result = client.call_tool(
+        "build_profile_draft", {"source": source, "items": [right_year]}
+    )
+    [returned] = result["items"]
+    assert returned["value"] is False
+    assert returned["start"] == "2026-01-01"
+
+
 def test_a_boolean_matching_the_quote_is_accepted():
     result = client.call_tool(
         "build_profile_draft",
@@ -236,6 +256,38 @@ def test_a_boolean_matching_the_quote_is_accepted():
     [item] = result["items"]
     assert item["key"] == "rdActivity"
     assert item["value"] is False
+
+
+def test_a_person_count_is_matched_to_its_own_year():
+    """同一段话两个年度：2026 年的人数不能用 2020 年的 30 人。"""
+
+    source = "2020年员工人数30人，2026年员工人数50人"
+    item = _person_item(value="30", quote=source)
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_research_staff_count_is_not_mistaken_for_the_total():
+    source = "2026年员工人数30人，其中研发人员10人"
+    item = _person_item(value="30", quote=source)
+
+    result = client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+    [returned] = result["items"]
+    assert returned["value"] == "30"
+
+
+def test_a_ratio_is_matched_to_its_own_year():
+    source = "2024年研发费用占营业收入比例5%，2026年研发费用占营业收入比例8%"
+    item = _ratio_item(value="0.05", quote=source)
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+    assert caught.value.kind == "tool_error"
 
 
 def test_a_period_is_rejected_when_the_source_has_no_year_at_all():
@@ -294,6 +346,50 @@ def test_a_date_matching_the_quote_is_accepted():
 
     [item] = result["items"]
     assert item["value"] == "2020-01-01"
+
+
+def test_a_date_is_not_assigned_to_the_wrong_field():
+    """同一句有两个日期：成立日期不能拿细分市场的日期（M2 在 #92 复审 P1）。"""
+
+    quote = "2026年公司成立于2020-01-01，开始经营细分市场于2022-03-01"
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": quote, "items": [_date_item(quote=quote, value="2022-03-01")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_the_other_date_field_still_accepts_its_own_date():
+    quote = "2026年公司成立于2020-01-01，开始经营细分市场于2022-03-01"
+    item = _date_item(
+        key="specificMarketSince", quote=quote, value="2022-03-01"
+    )
+
+    result = client.call_tool(
+        "build_profile_draft", {"source": quote, "items": [item]}
+    )
+
+    [returned] = result["items"]
+    assert returned["key"] == "specificMarketSince"
+    assert returned["value"] == "2022-03-01"
+
+
+def test_a_chinese_date_value_does_not_become_the_period():
+    """「2020年1月1日」里的 2020 是值，不是期间；期间应取上下文 2026。"""
+
+    source = "2026年。公司成立于2020年1月1日"
+    item = _date_item(quote="公司成立于2020年1月1日", value="2020-01-01")
+
+    result = client.call_tool(
+        "build_profile_draft", {"source": source, "items": [item]}
+    )
+
+    [returned] = result["items"]
+    assert returned["value"] == "2020-01-01"
+    assert returned["start"] == "2026-01-01"
 
 
 def test_a_year_only_quote_cannot_confirm_a_date():
