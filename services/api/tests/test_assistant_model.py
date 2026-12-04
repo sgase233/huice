@@ -227,3 +227,68 @@ def test_non_string_model_fields_fall_back(broken):
 
     with pytest_raises():
         extract_with_model(_llm(payload), SOURCE)
+
+class ChatLlm:
+    mode = "deepseek"
+    model_name = "deepseek-chat"
+
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+        self.prompts: list[str] = []
+
+    def complete(self, *, system, user, max_tokens):
+        self.prompts.append(user)
+        return SimpleNamespace(
+            text=self.answer,
+            model="deepseek-chat",
+            prompt_tokens=20,
+            completion_tokens=15,
+            elapsed_ms=3,
+        )
+
+
+def test_a_normal_question_is_answered_by_the_model():
+    reply = build_reply(
+        text="你好，请问你能帮我做什么？",
+        messages=[],
+        current_values={},
+        llm=ChatLlm("我可以帮你整理企业画像、查看政策要求，并提示还缺哪些材料。"),
+    )
+
+    assert reply.kind == "reply"
+    assert "整理企业画像" in reply.text
+    assert reply.usage is not None and reply.usage.mode == "deepseek"
+
+
+def test_a_follow_up_question_carries_the_earlier_context():
+    llm = ChatLlm("可以，先说企业名称和年度。")
+    build_reply(
+        text="你好，请问你能帮我做什么？",
+        messages=[],
+        current_values={},
+        llm=llm,
+    )
+    build_reply(
+        text="那我要从哪开始？",
+        messages=[
+            ConversationMessage(id="c1", text="你好，请问你能帮我做什么？"),
+        ],
+        current_values={},
+        llm=llm,
+    )
+
+    assert "用户：你好，请问你能帮我做什么？" in llm.prompts[-1]
+    assert "那我要从哪开始？" in llm.prompts[-1]
+
+
+def test_without_a_model_the_answer_says_what_it_can_and_cannot_do():
+    reply = build_reply(
+        text="你好，请问你能帮我做什么？",
+        messages=[],
+        current_values={},
+        llm=None,
+    )
+
+    assert reply.kind == "reply"
+    assert "企业政策核对助手" in reply.text
+    assert "模型暂不可用" in reply.text

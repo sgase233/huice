@@ -203,6 +203,50 @@ def _validated(payload: dict[str, Any], source: str) -> list[ModelCandidate]:
     return result
 
 
+CHAT_SYSTEM_PROMPT = """你是「惠策协同」的企业政策核对助手，面向深圳的合成企业。
+只在以下范围内回答：怎么维护企业画像、怎么用「@惠说惠做」整理画像、工作台里已发布政策怎么看、
+需要补哪些材料、以及这个工具能做什么。
+要求：中文、简短（不超过 120 字）；不编造政策条款、金额或期限，不确定就说需要人工核对；
+不承诺申报结果。"""
+
+
+def chat_reply(
+    llm: Any, messages: list[Any], question: str
+) -> "tuple[str | None, ModelUsageLike | None]":
+    """普通对话：让模型按用户的问题作答；模型不可用或回答为空时返回 ``None``。
+
+    与字段抽取分开：抽取走结构化校验，聊天只产出文字；失败时由调用方给本地兜底话术。
+    """
+
+    from ..errors import ApiProblem
+
+    lines = [
+        ("用户" if getattr(item, "role", "user") == "user" else "助手") + "：" + item.text
+        for item in messages[-6:]
+    ]
+    transcript = chr(10).join(lines)
+    user = (
+        "对话背景：" + chr(10) + transcript + chr(10) * 2 + "用户这次说：" + question
+        if transcript
+        else question
+    )
+    started = time.monotonic()
+    try:
+        result = llm.complete(system=CHAT_SYSTEM_PROMPT, user=user, max_tokens=300)
+    except ApiProblem:
+        return None, ModelUsageLike(0, 0, tokens_unknown=True, elapsed_ms=int(
+            (time.monotonic() - started) * 1000
+        ))
+    usage = ModelUsageLike(
+        prompt_tokens=int(getattr(result, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(result, "completion_tokens", 0) or 0),
+        tokens_unknown=not getattr(result, "usage_known", True),
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+    )
+    text = (getattr(result, "text", "") or "").strip()
+    return (text or None), usage
+
+
 def extract_with_model(llm: Any, source: str) -> ModelExtraction:
     """调用一次模型；任何不合规都抛 ``ModelExtractionError``（调用方退回规则）。"""
 

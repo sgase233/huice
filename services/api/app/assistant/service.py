@@ -435,7 +435,10 @@ def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
 def _usage_of(analysis: Analysis) -> AssistantUsage | None:
     """把模型层给的用量转成 wire 形状；规则层（没有 usage）返回 None。"""
 
-    usage = analysis.usage
+    return _usage_of_usage(analysis.usage)
+
+
+def _usage_of_usage(usage: object | None) -> AssistantUsage | None:
     if usage is None:
         return None
     return AssistantUsage(
@@ -559,11 +562,29 @@ def build_reply(
             truncated=truncated,
         )
 
+    # 普通对话（不是整理、也没读到可填字段）：让模型按用户的问题作答。
+    chat_text: str | None = None
+    chat_usage = None
+    if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
+        from .model import chat_reply
+
+        chat_text, chat_usage = chat_reply(llm, messages, text)
+
+    if chat_text:
+        return AssistantReply(
+            kind="reply",
+            text=chat_text,
+            usage=_usage_of_usage(chat_usage) or _usage_of(analysis),
+        )
+
+    # 模型不可用（或 fixture）时的兜底：说清能做什么，不假装理解用户的问题。
     return AssistantReply(
         kind="reply",
         text=(
-            "我还需要一些企业情况。可以说“2026 年研发费用 120 万元”，"
-            f"或直接发“{SUMMARIZE_MENTION}”让我整理已有内容。"
+            "我是企业政策核对助手：可以帮你整理企业画像（研发费用、营业收入、人数等）、"
+            "查看已发布政策的要求，并提示还缺哪些材料。"
+            "当前模型暂不可用，只能先做画像整理：可以说“2026 年研发费用 120 万元”，"
+            f"或发送“{SUMMARIZE_MENTION}”让我整理已有内容。"
         ),
-        usage=_usage_of(analysis),
+        usage=_usage_of(analysis) or _usage_of_usage(chat_usage),
     )
