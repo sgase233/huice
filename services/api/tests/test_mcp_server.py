@@ -258,6 +258,64 @@ def test_a_boolean_matching_the_quote_is_accepted():
     assert item["value"] is False
 
 
+def _region_item(**overrides) -> dict:
+    item = {
+        "key": "region",
+        "value": "440300",
+        "unit": "code",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026年注册地区为440300",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_growth_rate_is_not_mistaken_for_a_ratio():
+    source = "2026年研发费用增长10%"
+    item = _ratio_item(value="0.1", quote=source)
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
+def test_a_region_code_must_appear_in_the_quote():
+    source = "2026年注册地区为深圳市"
+    item = _region_item(quote=source)
+
+    with pytest.raises(client.McpError):
+        client.call_tool("build_profile_draft", {"source": source, "items": [item]})
+
+
+def test_a_region_code_matching_the_quote_is_accepted():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026年注册地区为440300", "items": [_region_item()]},
+    )
+
+    [item] = result["items"]
+    assert item["value"] == "440300"
+
+
+def test_multiple_facts_are_validated_together():
+    """多条事实一起校验时不能互相覆盖中间状态（M2 在 #92 复审 P1）。"""
+
+    source = "2026年员工人数30人，开展研发活动"
+    items = [
+        _person_item(quote=source),
+        _activity_item(quote=source, value=True),
+    ]
+
+    result = client.call_tool(
+        "build_profile_draft", {"source": source, "items": items}
+    )
+
+    assert result["count"] == 2
+    assert {item["key"] for item in result["items"]} == {
+        "employeeCountEnd",
+        "rdActivity",
+    }
+
+
 def test_a_person_count_is_matched_to_its_own_year():
     """同一段话两个年度：2026 年的人数不能用 2020 年的 30 人。"""
 

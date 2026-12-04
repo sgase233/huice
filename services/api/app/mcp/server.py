@@ -42,7 +42,10 @@ _CN_DATE_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 
 #: 同一句里可能有多个数值：按分句 + 字段关键词 + 年份确定某个值属于哪个字段。
 _PERSON_HINTS: tuple[str, ...] = (r"员工", r"职工", r"从业人数", r"期末员工")
-_RATIO_HINTS: tuple[str, ...] = (r"研发费用", r"研发投入")
+_RATIO_HINTS: tuple[str, ...] = (
+    r"研发费用.{0,12}(占|比重|比例)",
+    r"研发投入.{0,12}(占|比重|比例)",
+)
 
 
 def _clause_values(
@@ -353,14 +356,14 @@ def _check_against_source(candidates, source: str) -> None:
                 re.compile(r"(\d+)\s*人"),
                 lambda match: int(match.group(1)),
             )
-            expected = [value for year, value in pairs if year == item.start.year]
-            if len(expected) != 1:
+            matching = [value for year, value in pairs if year == item.start.year]
+            if len(matching) != 1:
                 raise ToolError("value_not_confirmed")
             try:
                 given = int(str(item.value))
             except ValueError:
                 raise ToolError("value_not_confirmed") from None
-            if given != expected[0]:
+            if given != matching[0]:
                 raise ToolError("value_mismatch")
         elif item.key == "industry":
             hits = search_industry(item.quote, limit=2)
@@ -368,14 +371,21 @@ def _check_against_source(candidates, source: str) -> None:
                 raise ToolError("value_not_confirmed")
             if hits[0].composite_code != str(item.value):
                 raise ToolError("value_mismatch")
+        elif item.key == "region":
+            # 没有行政区划对照表：原文没写码就无法确认，不能拿模型猜的码入库
+            match = re.search(r"(?<!\d)(\d{6})(?!\d)", item.quote)
+            if match is None:
+                raise ToolError("value_not_confirmed")
+            if match.group(1) != str(item.value):
+                raise ToolError("value_mismatch")
         elif item.key in _BOOLEAN_KEYS:
             if not isinstance(item.value, bool):
                 raise ToolError("value_not_confirmed")
             pairs = _boolean_values(source, item.key)
-            expected = [value for year, value in pairs if year == item.start.year]
-            if len(expected) != 1:
+            matching = [value for year, value in pairs if year == item.start.year]
+            if len(matching) != 1:
                 raise ToolError("value_not_confirmed")
-            if expected[0] is not item.value:
+            if matching[0] is not item.value:
                 raise ToolError("value_mismatch")
         elif item.key in _RATIO_KEYS:
             pairs = _clause_values(
@@ -384,14 +394,14 @@ def _check_against_source(candidates, source: str) -> None:
                 re.compile(r"(\d+(?:\.\d+)?)\s*%"),
                 lambda match: Decimal(match.group(1)) / Decimal(100),
             )
-            expected = [value for year, value in pairs if year == item.start.year]
-            if len(expected) != 1:
+            matching = [value for year, value in pairs if year == item.start.year]
+            if len(matching) != 1:
                 raise ToolError("value_not_confirmed")
             try:
                 given_ratio = Decimal(str(item.value))
             except (InvalidOperation, ValueError):
                 raise ToolError("value_not_confirmed") from None
-            if given_ratio != expected[0]:
+            if given_ratio != matching[0]:
                 raise ToolError("value_mismatch")
         elif item.key in _DATE_KEYS:
             confirmed_dates = _dates_for_field(item.key, item.quote)
@@ -546,7 +556,17 @@ def main() -> int:
                 flush=True,
             )
             continue
-        response = handle(message)
+        try:
+            response = handle(message)
+        except Exception as error:  # noqa: BLE001 - 单条消息失败不能拖垮整个 server
+            print(f"mcp server error: {type(error).__name__}", file=sys.stderr)
+            if "id" not in message:
+                continue
+            response = {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "error": {"code": -32603, "message": "internal error"},
+            }
         if response is not None:
             print(json.dumps(response, ensure_ascii=False), flush=True)
     return 0
