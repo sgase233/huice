@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -573,29 +574,30 @@ def _fresh_missing(
     return next((item for item in missing if from_this_turn(item)), None)
 
 
-_AGENT_PROMPT = (
-    "你是「惠策协同」的企业画像整理助手。你可以调用后端工具，但必须只输出一个 JSON 对象，"
-    "不要解释、不要 markdown 代码块。\n\n"
-    "工具清单（说明书）：\n"
-    "1. build_profile_draft(items)\n"
-    "   用途：把已确认的企业画像字段整理成待保存草稿。\n"
-    "   何时调用：用户发送了「@惠说惠做」，且所有要入库的字段信息齐全。\n"
-    "   items 每项必须含：\n"
-    "   - key：字段键，只能取以下之一："
-    + "、".join(f"{key}（{label}）" for key, label in FACT_LABELS.items())
-    + "；\n"
-    "   - value：金额写成十进制字符串（如 \"120000.00\"），其余按原文；\n"
-    "   - unit：CNY / person / ratio / code / date / boolean 之一；\n"
-    "   - period：{\"startDate\": \"YYYY-MM-DD\", \"endDate\": \"YYYY-MM-DD\"}，只有年份时按全年；\n"
-    "   - quote：**逐字复制**用户原话或上传材料里的一整句，不得改写、不得拼接。\n"
-    "   调用前必须自查：缺 key/value/unit/period/quote 的字段不要放进 items；缺年度就用 "
-    "clarify 追问，不能猜。\n"
-    "2. clarify(question)\n"
-    "   用途：信息不齐全时向用户追问。\n\n"
-    "输出格式（二选一）：\n"
-    "{\"action\": \"build_profile_draft\", \"items\": [...]}\n"
-    "{\"action\": \"clarify\", \"question\": \"...\"}\n"
-)
+def _agent_prompt(tools: list[dict]) -> str:
+    """把 MCP ``tools/list`` 的结果写成模型的「工具说明书」。"""
+
+    lines = [
+        "你是「惠策协同」的企业画像整理助手。你可以调用 MCP server 提供的工具，"
+        "但必须只输出一个 JSON 对象，不要解释、不要 markdown 代码块。",
+        "",
+        "可用工具（来自 MCP server 的 tools/list）：",
+    ]
+    for tool in tools:
+        lines.append(f"- {tool.get('name')}：{tool.get('description') or ''}")
+        schema = tool.get("inputSchema") or {}
+        lines.append("  参数 schema：" + json.dumps(schema, ensure_ascii=False))
+    lines += [
+        "",
+        "字段键只能取：" + "、".join(f"{key}（{label}）" for key, label in FACT_LABELS.items()) + "。",
+        "quote 必须逐字复制原文；缺 key/value/unit/period/quote 的字段不要调用工具，"
+        "缺年度就用 clarify 追问。",
+        "",
+        "调用工具时输出：{\"action\": \"<工具名>\", \"arguments\": {...}}",
+        "信息不齐时输出：{\"action\": \"clarify\", \"question\": \"...\"}",
+        "source 参数由 host 注入，不要自己填。",
+    ]
+    return "\n".join(lines)
 
 
 def _agent_summary(
@@ -612,8 +614,16 @@ def _agent_summary(
     返回 ``(reply, usage)``；解析失败返回 ``None``，由调用方退回规则三态（用量照带）。
     """
 
+    from datetime import date as _date
+
     from ..errors import ApiProblem
-    from .model import ModelExtractionError, ModelUsageLike, _parse_json, _validated
+    from ..mcp.client import McpError, call_tool, list_tools
+    from .model import ModelExtractionError, ModelUsageLike, _parse_json
+
+    try:
+        tools = list_tools()
+    except McpError:
+        return None, None
 
     trimmed, trimmed_pages, _ = _within_budget(messages, file_pages)
     source = "\n".join([item.text for item in trimmed] + [page.text for page in trimmed_pages])
@@ -636,7 +646,7 @@ def _agent_summary(
     )
 
     try:
-        result = llm.complete(system=_AGENT_PROMPT, user=user, max_tokens=900)
+        result = llm.complete(system=_agent_prompt(tools), user=user, max_tokens=900)
     except ApiProblem:
         return None, ModelUsageLike(0, 0, tokens_unknown=True)
 
@@ -666,38 +676,60 @@ def _agent_summary(
             usage,
         )
 
-    # 兼容只给 items 的旧输出（模型抽取路径），其余未知动作退回规则
-    if action not in (None, "build_profile_draft") or "items" not in payload:
-        return None, usage
-    try:
-        candidates = _validated(payload, source)
-    except ModelExtractionError:
+    # 兼容两种旧输出（只给 items，或 action 与 items 平级）；工具名必须来自 MCP 的 tools/list
+    if action is None and "items" in payload:
+        action = "build_profile_draft"
+    arguments = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else None
+    if arguments is None and "items" in payload:
+        arguments = {"items": payload.get("items")}
+    names = {str(tool.get("name")) for tool in tools}
+    if action not in names or arguments is None:
         return None, usage
 
+    arguments = dict(arguments)
+    # 原文由 host 注入：模型只负责挑字段，不负责搬运校验依据
+    arguments["source"] = source
+    try:
+        tool_result = call_tool(str(action), arguments)
+    except McpError:
+        return None, usage
+
+    raw_items = tool_result.get("items")
+    if not isinstance(raw_items, list):
+        return None, usage
     located: list[Candidate] = []
-    for index, item in enumerate(candidates):
+    for index, item in enumerate(raw_items):
+        try:
+            key = str(item["key"])
+            value = item["value"]
+            unit = str(item["unit"])
+            quote = str(item["quote"])
+            start = _date.fromisoformat(str(item["start"]))
+            end = _date.fromisoformat(str(item["end"]))
+        except (KeyError, TypeError, ValueError):
+            return None, usage
         message_id = next(
-            (m.id for m in reversed(trimmed) if item.quote in m.text), None
+            (m.id for m in reversed(trimmed) if quote in m.text), None
         )
         file_id = page_no = None
         if message_id is None:
             for page in reversed(trimmed_pages):
-                if item.quote in page.text:
+                if quote in page.text:
                     file_id, page_no = page.file_id, page.page
                     break
         if message_id is None and file_id is None:
             return None, usage
         located.append(
             Candidate(
-                key=item.key,
-                value=item.value,
-                quote=item.quote,
+                key=key,
+                value=value,
+                quote=quote,
                 message_id=message_id,
                 file_id=file_id,
                 page=page_no,
-                start_date=item.start,
-                end_date=item.end,
-                unit=item.unit,
+                start_date=start,
+                end_date=end,
+                unit=unit,
                 order=index,
                 seq=index,
                 pos=index,

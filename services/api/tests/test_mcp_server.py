@@ -1,0 +1,102 @@
+"""MCP server/host：工具目录、工具调用与校验（stdio 子进程，不联网）。"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.mcp import client
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _item(**overrides) -> dict:
+    item = {
+        "key": "rdExpense",
+        "value": "120000.00",
+        "unit": "CNY",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026 年研发费用 12 万元",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_the_server_handshake_reports_its_identity():
+    payload = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        }
+    )
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    completed = subprocess.run(
+        [sys.executable, "-m", "app.mcp.server"],
+        input=payload + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(ROOT),
+        env=env,
+        timeout=20,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    message = json.loads(completed.stdout.splitlines()[0])
+    assert message["result"]["serverInfo"]["name"] == "huice-assistant-tools"
+    assert "tools" in message["result"]["capabilities"]
+
+
+def test_tools_list_exposes_the_draft_tool_with_a_schema():
+    tools = client.list_tools()
+
+    [tool] = [item for item in tools if item["name"] == "build_profile_draft"]
+    assert "逐字" in tool["description"]
+    schema = tool["inputSchema"]
+    assert set(schema["required"]) == {"items", "source"}
+    assert schema["properties"]["items"]["items"]["required"] == [
+        "key",
+        "value",
+        "unit",
+        "period",
+        "quote",
+    ]
+
+
+def test_call_tool_validates_and_returns_normalised_items():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026 年研发费用 12 万元", "items": [_item()]},
+    )
+
+    assert result["count"] == 1
+    [item] = result["items"]
+    assert item["value"] == "120000.00"
+    assert item["unit"] == "CNY"
+    assert item["start"] == "2026-01-01"
+
+
+def test_a_paraphrased_quote_is_rejected_by_the_tool():
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026 年研发费用 12 万元", "items": [_item(quote="改写过的引文")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_an_unknown_tool_is_rejected():
+    with pytest.raises(client.McpError):
+        client.call_tool("drop_everything", {})

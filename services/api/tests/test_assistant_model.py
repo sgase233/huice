@@ -427,15 +427,17 @@ def test_the_agent_builds_the_draft_through_the_tool():
     payload = json.dumps(
         {
             "action": "build_profile_draft",
-            "items": [
-                {
-                    "key": "rdExpense",
-                    "value": "120000.00",
-                    "unit": "CNY",
-                    "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
-                    "quote": "2026 年研发费用 12 万元",
-                }
-            ],
+            "arguments": {
+                "items": [
+                    {
+                        "key": "rdExpense",
+                        "value": "120000.00",
+                        "unit": "CNY",
+                        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                        "quote": "2026 年研发费用 12 万元",
+                    }
+                ]
+            },
         },
         ensure_ascii=False,
     )
