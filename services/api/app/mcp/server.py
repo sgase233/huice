@@ -24,6 +24,8 @@ from ..domain.rules import FACT_UNITS
 
 #: 金额类字段：值和年度必须能从来源原句里复核出来（M2 在 #92 复审 P1）。
 _CNY_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "CNY")
+#: 人数类字段：原文里的「N 人」是可直接复核的（M2 在 #92 复审 P1）。
+_PERSON_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "person")
 
 SERVER_NAME = "huice-assistant-tools"
 SERVER_VERSION = "1.0.0"
@@ -97,12 +99,15 @@ def _check_against_source(candidates, source: str) -> None:
 
     规则层对同一段来源跑一遍 ``analyse``，用它已经能做对的「金额换算 + 年度归属」做基准：
 
-    - 金额类字段：必须找到同字段、同句的规则候选，且值、期间年份完全一致；
-      找不到（原文里没有可换算的金额）也拒绝——无法确认就不放行；
-    - 其它字段：引文里明确写了年份时，期间年份必须与引文一致（年份来自上下文的仍允许）。
+    - 规则层对同一字段、同一句话给出过候选时，值以它为准（所有单位都适用）；
+    - 金额类字段找不到规则候选就拒绝——原文里没有可换算的金额，无法确认；
+    - 人数按原文「N 人」复核，行业按行业表复核，无法确认时不放行；
+    - 期间与规则层确认过的**完整起止日期**比较；只写了年度时必须是整年
+      （不能用 2026-06 的区间冒充 2026 年度事实，M2 在 #92 复审 P2）。
     """
 
     from ..assistant.service import ConversationMessage, analyse
+    from ..domain.industry_codes import search as search_industry
 
     expected = analyse([ConversationMessage(id="__mcp_source__", text=source)]).candidates
     for item in candidates:
@@ -112,33 +117,48 @@ def _check_against_source(candidates, source: str) -> None:
             if candidate.key == item.key
             and (candidate.quote in item.quote or item.quote in candidate.quote)
         ]
-        if item.key in _CNY_KEYS:
-            if not related:
-                raise ToolError("value_not_confirmed")
-            # 同一句里后者为准，与去重口径一致
-            reference = related[-1]
+        reference = related[-1] if related else None
+
+        if reference is not None:
             if str(reference.value) != str(item.value):
                 raise ToolError("value_mismatch")
-            if reference.period is None:
-                raise ToolError("period_not_confirmed")
-            if (
-                item.start.year != reference.period.start_date.year
-                or item.end.year != reference.period.end_date.year
-            ):
-                raise ToolError("period_mismatch")
-            continue
+        elif item.key in _CNY_KEYS:
+            raise ToolError("value_not_confirmed")
+        elif item.key in _PERSON_KEYS:
+            match = re.search(r"(\d+)\s*人", item.quote)
+            if match is None:
+                raise ToolError("value_not_confirmed")
+            try:
+                confirmed = int(match.group(1))
+                given = int(str(item.value))
+            except ValueError:
+                raise ToolError("value_not_confirmed") from None
+            if given != confirmed:
+                raise ToolError("value_mismatch")
+        elif item.key == "industry":
+            hits = search_industry(item.quote, limit=2)
+            if len(hits) != 1:
+                raise ToolError("value_not_confirmed")
+            if hits[0].composite_code != str(item.value):
+                raise ToolError("value_mismatch")
 
         years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
-        reference = related[-1] if related else None
         if reference is not None and reference.period is not None:
-            # 规则层已经把年度归对了（如行业），期间必须与它一致
             if (
-                item.start.year != reference.period.start_date.year
-                or item.end.year != reference.period.end_date.year
+                item.start != reference.period.start_date
+                or item.end != reference.period.end_date
             ):
                 raise ToolError("period_mismatch")
-        elif years and not (item.start.year in years and item.end.year in years):
-            raise ToolError("period_mismatch")
+        elif item.key in _CNY_KEYS:
+            raise ToolError("period_not_confirmed")
+        elif years:
+            if (
+                item.start.year != item.end.year
+                or (item.start.month, item.start.day) != (1, 1)
+                or (item.end.month, item.end.day) != (12, 31)
+                or item.start.year not in years
+            ):
+                raise ToolError("period_mismatch")
 
 
 def _draft(arguments: dict) -> dict:

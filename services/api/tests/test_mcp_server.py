@@ -121,6 +121,53 @@ def test_a_year_that_contradicts_the_quote_is_rejected():
     assert caught.value.kind == "tool_error"
 
 
+def _person_item(**overrides) -> dict:
+    item = {
+        "key": "employeeCountEnd",
+        "value": "30",
+        "unit": "person",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026年员工人数30人",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_non_money_value_that_contradicts_the_quote_is_rejected():
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026年员工人数30人", "items": [_person_item(value="300")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_person_value_matching_the_quote_is_accepted():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026年员工人数30人", "items": [_person_item()]},
+    )
+
+    [item] = result["items"]
+    assert item["key"] == "employeeCountEnd"
+    assert item["value"] == "30"
+
+
+def test_a_partial_year_period_is_rejected():
+    """年度事实不能保存成同年 6 月的区间（M2 在 #92 复审 P2）。"""
+
+    item = _item(period={"startDate": "2026-06-01", "endDate": "2026-06-30"})
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026 年研发费用 12 万元", "items": [item]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
 def test_an_unknown_tool_is_rejected():
     with pytest.raises(client.McpError):
         client.call_tool("drop_everything", {})
