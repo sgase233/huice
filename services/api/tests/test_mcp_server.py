@@ -168,6 +168,64 @@ def test_a_partial_year_period_is_rejected():
     assert caught.value.kind == "tool_error"
 
 
+def _activity_item(**overrides) -> dict:
+    item = {
+        "key": "rdActivity",
+        "value": False,
+        "unit": "boolean",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026年公司没有开展研发活动",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_boolean_that_contradicts_the_quote_is_rejected():
+    """原文说「没有开展研发」，模型给 true：必须拒绝（M2 在 #92 复审 P1）。"""
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026年公司没有开展研发活动", "items": [_activity_item(value=True)]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_boolean_matching_the_quote_is_accepted():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026年公司没有开展研发活动", "items": [_activity_item()]},
+    )
+
+    [item] = result["items"]
+    assert item["key"] == "rdActivity"
+    assert item["value"] is False
+
+
+def test_a_period_is_rejected_when_the_source_has_no_year_at_all():
+    """来源只有「员工人数30人」：期间无从确认，不能替用户猜 2026（M2 在 #92 复审 P1）。"""
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "员工人数30人", "items": [_person_item(quote="员工人数30人")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_period_from_the_surrounding_context_is_accepted():
+    source = "2026年。员工人数30人"
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": source, "items": [_person_item(quote="员工人数30人")]},
+    )
+
+    [item] = result["items"]
+    assert item["start"] == "2026-01-01"
+
+
 def test_an_unknown_tool_is_rejected():
     with pytest.raises(client.McpError):
         client.call_tool("drop_everything", {})

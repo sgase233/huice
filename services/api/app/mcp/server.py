@@ -26,6 +26,101 @@ from ..domain.rules import FACT_UNITS
 _CNY_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "CNY")
 #: 人数类字段：原文里的「N 人」是可直接复核的（M2 在 #92 复审 P1）。
 _PERSON_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "person")
+#: 布尔类字段：原文里的肯定/否定说法要能复核（M2 在 #92 复审 P1）。
+_BOOLEAN_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "boolean")
+
+#: 每个布尔字段的 (否定说法, 肯定说法, 是否先判否定)。
+#: 「没有开展研发」里同时含「开展研发」，所以否定必须先判；「无不良记录」里含「不良记录」，
+#: 信用记录反过来先判肯定。
+_BOOLEAN_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
+    "rdActivity": (
+        (
+            r"(没有|未|未曾|不曾|不|无)\s*(开展|从事|进行)\s*(研发|研究)",
+            r"(没有|无)\s*研发活动",
+        ),
+        (r"(开展|从事|进行|有)\s*(了)?\s*(研发|研究)",),
+        True,
+    ),
+    "rdAddDeductionClaimed": (
+        (
+            r"(未|没有|未曾|从未|不)\s*(申报|申请|享受)?\s*.{0,8}加计扣除",
+        ),
+        (r"(申报|申请|享受|已)\s*.{0,8}加计扣除",),
+        True,
+    ),
+    "creditRecord": (
+        (r"失信", r"不良(信用)?记录", r"(有|存在)\s*.{0,6}(失信|不良)"),
+        (
+            r"无\s*.{0,6}(失信|不良).{0,4}(记录|信息)?",
+            r"(没有|无)\s*.{0,6}(失信|不良)",
+            r"信用良好",
+        ),
+        False,
+    ),
+    "independentLegalEntity": (
+        (r"非独立法人", r"不是独立法人", r"不具有?\s*独立法人", r"无\s*独立法人"),
+        (r"独立法人",),
+        True,
+    ),
+}
+
+
+def _confirmed_boolean(key: str, text: str) -> bool | None:
+    """从原句判断布尔字段的真假；判断不出来返回 ``None``（调用方拒绝该草稿）。"""
+
+    rules = _BOOLEAN_RULES.get(key)
+    if rules is None:
+        return None
+    negatives, positives, negative_first = rules
+
+    def hit(patterns: tuple[str, ...]) -> bool:
+        return any(re.search(pattern, text) for pattern in patterns)
+
+    if negative_first:
+        if hit(negatives):
+            return False
+        if hit(positives):
+            return True
+    else:
+        if hit(positives):
+            return True
+        if hit(negatives):
+            return False
+    return None
+
+
+def _context_year(source: str, quote: str) -> int | None:
+    """引文没写年份时，按会话顺序找它「最近一次提到的年份」。
+
+    和规则层同一个口径：同一个句子里的年份优先，否则沿用前面最近提到的年份。
+    找不到就返回 ``None``——期间无法确认，工具应拒绝该草稿（M2 在 #92 复审 P1）。
+    """
+
+    current: int | None = None
+    for raw in re.split(r"[。；;\n]", source):
+        sentence = raw.strip()
+        if not sentence:
+            continue
+        years = [int(match.group(1)) for match in _YEAR_RE.finditer(sentence)]
+        if quote in sentence or sentence in quote:
+            return years[-1] if years else current
+        if years:
+            current = years[-1]
+
+    position = source.find(quote)
+    if position >= 0:
+        years = [int(match.group(1)) for match in _YEAR_RE.finditer(source[:position])]
+        if years:
+            return years[-1]
+    return None
+
+
+def _is_full_year(start, end, year: int) -> bool:
+    return (start.year, start.month, start.day) == (year, 1, 1) and (
+        end.year,
+        end.month,
+        end.day,
+    ) == (year, 12, 31)
 
 SERVER_NAME = "huice-assistant-tools"
 SERVER_VERSION = "1.0.0"
@@ -101,9 +196,12 @@ def _check_against_source(candidates, source: str) -> None:
 
     - 规则层对同一字段、同一句话给出过候选时，值以它为准（所有单位都适用）；
     - 金额类字段找不到规则候选就拒绝——原文里没有可换算的金额，无法确认；
-    - 人数按原文「N 人」复核，行业按行业表复核，无法确认时不放行；
+    - 人数按原文「N 人」复核，行业按行业表复核，布尔按原文的肯定/否定说法复核，
+      无法确认时不放行；
     - 期间与规则层确认过的**完整起止日期**比较；只写了年度时必须是整年
-      （不能用 2026-06 的区间冒充 2026 年度事实，M2 在 #92 复审 P2）。
+      （不能用 2026-06 的区间冒充 2026 年度事实，M2 在 #92 复审 P2）；
+    - 引文没写年份时，用会话顺序里最近提到的年份确认期间；连上下文都没有年份就拒绝
+      （M2 在 #92 复审 P1）。
     """
 
     from ..assistant.service import ConversationMessage, analyse
@@ -141,6 +239,14 @@ def _check_against_source(candidates, source: str) -> None:
                 raise ToolError("value_not_confirmed")
             if hits[0].composite_code != str(item.value):
                 raise ToolError("value_mismatch")
+        elif item.key in _BOOLEAN_KEYS:
+            if not isinstance(item.value, bool):
+                raise ToolError("value_not_confirmed")
+            confirmed_bool = _confirmed_boolean(item.key, item.quote)
+            if confirmed_bool is None:
+                raise ToolError("value_not_confirmed")
+            if confirmed_bool is not item.value:
+                raise ToolError("value_mismatch")
 
         years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
         if reference is not None and reference.period is not None:
@@ -158,6 +264,13 @@ def _check_against_source(candidates, source: str) -> None:
                 or (item.end.month, item.end.day) != (12, 31)
                 or item.start.year not in years
             ):
+                raise ToolError("period_mismatch")
+        else:
+            # 引文没写年份：只能靠上下文；上下文也没有年份就拒绝猜期间
+            context_year = _context_year(source, item.quote)
+            if context_year is None:
+                raise ToolError("period_not_confirmed")
+            if not _is_full_year(item.start, item.end, context_year):
                 raise ToolError("period_mismatch")
 
 
