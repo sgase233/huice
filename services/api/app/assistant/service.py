@@ -116,7 +116,7 @@ class FilePage:
 
 @dataclass(slots=True)
 class ConversationMessage:
-    """整理时用到的会话消息（只需要用户侧）。
+    """一轮对话消息。整理只扫描用户侧；普通对话需要带上助手回答（``role``）。
 
     ``order`` 是这条消息在**全部用户轮次**里的位置（含只有附件、没有文字的那一轮）：
     附件顺序也按它来排，才能做到「先传材料、后口头更正」时以更正为准。
@@ -125,6 +125,7 @@ class ConversationMessage:
     id: str
     text: str
     order: int | None = None
+    role: str = "user"
 
 
 @dataclass(slots=True)
@@ -469,7 +470,8 @@ def _model_analysis(
     analysis = Analysis()
     order_index = 0
     for item in extraction.candidates:
-        message_id = next((m.id for m in messages if item.quote in m.text), None)
+        # 同一句在多轮里重复出现时，引文应指向**最近**的一次，和规则层的「后者为准」一致
+        message_id = next((m.id for m in reversed(messages) if item.quote in m.text), None)
         file_id = page_no = None
         if message_id is None:
             for page in file_pages:
@@ -500,6 +502,65 @@ def _model_analysis(
     return analysis, extraction.usage
 
 
+def _candidate_key(item: Candidate) -> tuple[object, ...]:
+    return (item.key, str(item.value), item.message_id, item.file_id, item.page)
+
+
+def _fresh_candidates(
+    complete: list[Candidate],
+    *,
+    messages: list[ConversationMessage],
+    file_pages: list[FilePage],
+    current_message_id: str | None,
+    current_file_ids: set[str],
+) -> list[Candidate]:
+    """本轮真正新增的事实，而不是历史里早就录过的字段。
+
+    历史里已有的完整字段不能触发「已记录」——否则用户先报过一个数，之后每句提问都会
+    被回成「已记录研发费用」（M2 在 #92 复审 P1）。判断依据有两条：
+
+    - 来源就是本轮的消息或文件；
+    - 或它上一轮还缺年度（pending），正是在本轮补上了年度。
+    """
+
+    if not complete:
+        return []
+    if current_message_id is None and not current_file_ids:
+        # 旧调用方拿不到「本轮」标识：保持原行为，把完整字段都当本轮结论。
+        return complete
+
+    def from_this_turn(item: Candidate) -> bool:
+        if item.message_id is not None:
+            return item.message_id == current_message_id
+        if item.file_id is not None:
+            return item.file_id in current_file_ids
+        return False
+
+    history = analyse(
+        [item for item in messages if item.id != current_message_id],
+        [page for page in file_pages if page.file_id not in current_file_ids],
+    )
+    pending = {_candidate_key(item) for item in history.candidates if item.period is None}
+    return [item for item in complete if from_this_turn(item) or _candidate_key(item) in pending]
+
+
+def _merge_reply_usage(*parts: AssistantUsage | None) -> AssistantUsage | None:
+    """一轮里可能调用两次模型（抽取 + 对话），账要合并记，未知状态不能互相覆盖。"""
+
+    present = [part for part in parts if part is not None]
+    if not present:
+        return None
+    if len(present) == 1:
+        return present[0]
+    return AssistantUsage(
+        mode="deepseek",
+        input_tokens=sum(part.input_tokens for part in present),
+        output_tokens=sum(part.output_tokens for part in present),
+        tokens_unknown=any(part.tokens_unknown for part in present),
+        elapsed_ms=sum(part.elapsed_ms for part in present),
+    )
+
+
 def build_reply(
     *,
     text: str,
@@ -507,10 +568,16 @@ def build_reply(
     current_values: dict[tuple[str, str], object],
     file_pages: list[FilePage] | None = None,
     llm=None,
+    conversation: list[ConversationMessage] | None = None,
+    current_message_id: str | None = None,
+    current_file_ids: set[str] | None = None,
 ) -> AssistantReply:
     """一轮对话的结论。``current_values`` 是画像里同 (key, 期间) 的现成值，用于「原值」。
 
     ``llm`` 只在 ``deepseek`` 模式传入：模型先试，不合规就退回规则（规则永远可跑）。
+    ``conversation`` 是普通对话的上下文（含助手上一轮的回答）；``messages`` 仍只含用户
+    消息，供字段抽取使用。``current_message_id`` / ``current_file_ids`` 用来区分「本轮
+    新增」与「历史已有」。
     """
 
     summarising = wants_summary(text)
@@ -553,8 +620,15 @@ def build_reply(
             truncated=truncated,
         )
 
-    if complete:
-        names = "、".join(dict.fromkeys(label_of(item.key) for item in complete))
+    fresh = _fresh_candidates(
+        complete,
+        messages=messages,
+        file_pages=file_pages or [],
+        current_message_id=current_message_id,
+        current_file_ids=set(current_file_ids or ()),
+    )
+    if fresh:
+        names = "、".join(dict.fromkeys(label_of(item.key) for item in fresh))
         return AssistantReply(
             kind="reply",
             text=f"已记录{names}。需要整理画像时，请发送“{SUMMARIZE_MENTION}”。",
@@ -562,19 +636,24 @@ def build_reply(
             truncated=truncated,
         )
 
-    # 普通对话（不是整理、也没读到可填字段）：让模型按用户的问题作答。
+    # 普通对话（不是整理、也没读到本轮新增的可填字段）：让模型按用户的问题作答。
+    # 历史里已有的画像信息不构成「本轮已记录」，否则先报过数的用户之后每句提问
+    # 都会被回成回执（M2 在 #92 复审 P1）。
     chat_text: str | None = None
     chat_usage = None
-    if llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
+    transcript = conversation if conversation is not None else messages
+    if text.strip() and llm is not None and getattr(llm, "mode", "fixture") == "deepseek":
         from .model import chat_reply
 
-        chat_text, chat_usage = chat_reply(llm, messages, text)
+        chat_text, chat_usage = chat_reply(llm, transcript, text)
 
+    # 抽取与对话可能各调用一次模型：两笔用量合并记账，未知状态取并集。
+    usage = _merge_reply_usage(_usage_of(analysis), _usage_of_usage(chat_usage))
     if chat_text:
         return AssistantReply(
             kind="reply",
             text=chat_text,
-            usage=_usage_of_usage(chat_usage) or _usage_of(analysis),
+            usage=usage,
         )
 
     # 模型不可用（或 fixture）时的兜底：说清能做什么，不假装理解用户的问题。
@@ -586,5 +665,5 @@ def build_reply(
             "当前模型暂不可用，只能先做画像整理：可以说“2026 年研发费用 120 万元”，"
             f"或发送“{SUMMARIZE_MENTION}”让我整理已有内容。"
         ),
-        usage=_usage_of(analysis) or _usage_of_usage(chat_usage),
+        usage=usage,
     )

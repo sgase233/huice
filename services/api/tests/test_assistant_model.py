@@ -281,6 +281,122 @@ def test_a_follow_up_question_carries_the_earlier_context():
     assert "那我要从哪开始？" in llm.prompts[-1]
 
 
+def test_a_follow_up_sees_the_previous_assistant_answer():
+    """「刚才第二项怎么准备」要能对上助手上一轮说了什么（M2 在 #92 复审 P1）。"""
+
+    llm = ChatLlm("第一项是立项决议，第二项是研发费用辅助账。")
+    reply = build_reply(
+        text="刚才第二项怎么准备？",
+        messages=[ConversationMessage(id="c2", text="刚才第二项怎么准备？")],
+        current_values={},
+        llm=llm,
+        conversation=[
+            ConversationMessage(id="c1", text="我要准备什么材料？"),
+            ConversationMessage(
+                id="c1-reply",
+                text="第一项是立项决议，第二项是研发费用辅助账。",
+                role="assistant",
+            ),
+        ],
+    )
+
+    assert "助手：第一项是立项决议，第二项是研发费用辅助账。" in llm.prompts[-1]
+
+
+def test_a_question_after_a_recorded_fact_still_reaches_the_model():
+    """先说画像信息、再提问：历史字段不能把提问变成「已记录」（M2 在 #92 复审 P1）。"""
+
+    llm = ChatLlm("准备研发费用辅助账、立项决议和费用明细。")
+    reply = build_reply(
+        text="我该准备什么材料？",
+        messages=[
+            ConversationMessage(id="c1", text="2026年研发费用12万元"),
+            ConversationMessage(id="c2", text="我该准备什么材料？"),
+        ],
+        current_values={},
+        llm=llm,
+        current_message_id="c2",
+    )
+
+    assert "已记录" not in reply.text
+    assert "辅助账" in reply.text
+
+
+def test_answering_the_pending_year_still_acknowledges():
+    """补上年度的那一轮仍按「已记录」处理，不会被误判成普通提问。"""
+
+    reply = build_reply(
+        text="2026年",
+        messages=[
+            ConversationMessage(id="c1", text="研发费用 12 万元"),
+            ConversationMessage(id="c2", text="2026年"),
+        ],
+        current_values={},
+        current_message_id="c2",
+    )
+
+    assert reply.kind == "reply"
+    assert "已记录研发费用" in reply.text
+
+
+class TwoCallLlm:
+    """同一轮里先做字段抽取（失败），再做普通对话。"""
+
+    mode = "deepseek"
+    model_name = "deepseek-chat"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(self, *, system, user, max_tokens):
+        self.calls += 1
+        if "只输出 JSON" in system:
+            return SimpleNamespace(
+                text="not json",
+                model="deepseek-chat",
+                prompt_tokens=100,
+                completion_tokens=10,
+                elapsed_ms=2,
+            )
+        return SimpleNamespace(
+            text="这是回答。",
+            model="deepseek-chat",
+            prompt_tokens=100,
+            completion_tokens=50,
+            elapsed_ms=5,
+        )
+
+
+def test_two_model_calls_in_one_turn_are_recorded_together():
+    reply = build_reply(
+        text="你好",
+        messages=[ConversationMessage(id="c1", text="你好")],
+        current_values={},
+        llm=TwoCallLlm(),
+        current_message_id="c1",
+    )
+
+    assert reply.text == "这是回答。"
+    assert reply.usage is not None
+    assert reply.usage.input_tokens == 200
+    assert reply.usage.output_tokens == 60
+
+
+def test_unknown_usage_is_not_dropped_when_merging():
+    from app.assistant.service import _merge_reply_usage
+    from app.schemas import AssistantUsage
+
+    merged = _merge_reply_usage(
+        AssistantUsage(mode="deepseek", tokens_unknown=True),
+        AssistantUsage(mode="deepseek", input_tokens=100, output_tokens=20),
+    )
+
+    assert merged is not None
+    assert merged.tokens_unknown is True
+    assert merged.input_tokens == 100
+    assert merged.output_tokens == 20
+
+
 def test_without_a_model_the_answer_says_what_it_can_and_cannot_do():
     reply = build_reply(
         text="你好，请问你能帮我做什么？",

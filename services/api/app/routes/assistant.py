@@ -142,9 +142,19 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
     # 原话与文件页分开：文件文字不再拼进消息文本，避免同一事实被抽两遍。
     # 顺序按「全部用户轮次」编号（含只有附件的一轮），附件沿用所属轮次的编号。
     user_messages: list[ConversationMessage] = []
+    #: 普通对话的上下文：用户与助手都要，否则追问「刚才第二项怎么准备」时模型不知道所指。
+    conversation: list[ConversationMessage] = []
     order_by_file: dict[str, int] = {}
     position = 0
     for item in history:
+        if item.get("text"):
+            conversation.append(
+                ConversationMessage(
+                    id=str(item.get("id") or ""),
+                    text=str(item["text"]),
+                    role="assistant" if item.get("role") == "assistant" else "user",
+                )
+            )
         if item["role"] != "user":
             continue
         for attachment in item.get("attachments") or []:
@@ -188,8 +198,13 @@ def send_message(request: Request, body: AssistantSendRequest) -> AssistantReply
         current_values=current_values,
         file_pages=pages,
         llm=llm_client,
+        conversation=conversation,
+        current_message_id=body.client_message_id,
+        current_file_ids={str(item["id"]) for item in files},
     )
-    if not text and files and not user_messages and reply.kind == "reply":
+    # 只发附件、且没有读到本轮新增字段时，不要落到「模型暂不可用」的兜底话术：
+    # 给一句文件回执，说明读了多少字。
+    if not text and files and reply.kind == "reply" and not reply.text.startswith("已记录"):
         total_chars = sum(item["char_count"] for item in files)
         reply = AssistantReply(
             kind="reply",

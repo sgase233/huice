@@ -127,6 +127,71 @@ def test_complete_information_without_mention_only_acknowledges(app, assistant):
     assert body["items"] == []
 
 
+class _ChatLlm:
+    """抽取一律失败，只有普通对话成功；记录每次对话提示词。"""
+
+    mode = "deepseek"
+    model_name = "deepseek-chat"
+
+    def __init__(self) -> None:
+        self.chat_prompts: list[str] = []
+
+    def complete(self, *, system, user, max_tokens):
+        if "只输出 JSON" in system:
+            return SimpleNamespace(
+                text="not json",
+                model="deepseek-chat",
+                prompt_tokens=3,
+                completion_tokens=1,
+                elapsed_ms=1,
+            )
+        self.chat_prompts.append(user)
+        return SimpleNamespace(
+            text="第二项是研发费用辅助账。",
+            model="deepseek-chat",
+            prompt_tokens=3,
+            completion_tokens=3,
+            elapsed_ms=1,
+        )
+
+
+def test_a_follow_up_question_sees_the_assistant_answer(app, assistant):
+    """追问要能对上助手上一轮说了什么（M2 在 #92 复审 P1）。"""
+
+    llm = _ChatLlm()
+    app.state.llm = llm
+    client = _login(app, "assistant.followup")
+
+    first = _send(client, "我要准备什么材料？", message_id="c1")
+    assert "第二项是研发费用辅助账。" in first.json()["text"]
+
+    _send(client, "刚才你说的第二项怎么准备？", message_id="c2")
+
+    assert "助手：第二项是研发费用辅助账。" in llm.chat_prompts[-1]
+    assert "用户：我要准备什么材料？" in llm.chat_prompts[-1]
+    assert "刚才你说的第二项怎么准备？" in llm.chat_prompts[-1]
+
+
+def test_a_question_after_a_recorded_fact_is_answered(app, assistant):
+    """先报画像信息、再提问：第二轮不能再回「已记录」（M2 在 #92 复审 P1）。"""
+
+    llm = _ChatLlm()
+    app.state.llm = llm
+    client = _login(app, "assistant.after.fact")
+
+    _send(client, "2026年研发费用12万元", message_id="c1")
+    response = _send(client, "我该准备什么材料？", message_id="c2")
+
+    body = response.json()
+    assert body["kind"] == "reply"
+    assert "已记录" not in body["text"]
+    assert body["text"] == "第二项是研发费用辅助账。"
+    # 抽取 3/1 + 对话 3/3：两次调用合并成一笔账（M2 在 #92 复审 P2）
+    row = assistant.usage_rows[-1]
+    assert row["input_tokens"] == 6
+    assert row["output_tokens"] == 4
+
+
 def test_mention_without_any_enterprise_guides_to_profile_page(app, assistant):
     """`reviewer.demo` 这类没绑企业的账号：给引导，不报错、不出草稿。"""
 
