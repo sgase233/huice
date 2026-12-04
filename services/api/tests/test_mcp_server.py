@@ -180,6 +180,41 @@ def _activity_item(**overrides) -> dict:
     return item
 
 
+def _ratio_item(**overrides) -> dict:
+    item = {
+        "key": "rdExpenseRevenueRatio",
+        "value": "0.08",
+        "unit": "ratio",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026年研发费用占营业收入比例8%",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_ratio_that_contradicts_the_quote_is_rejected():
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {
+                "source": "2026年研发费用占营业收入比例8%",
+                "items": [_ratio_item(value="0.5")],
+            },
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_ratio_matching_the_quote_is_accepted():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026年研发费用占营业收入比例8%", "items": [_ratio_item()]},
+    )
+
+    [item] = result["items"]
+    assert item["value"] == "0.08"
+
+
 def test_a_boolean_that_contradicts_the_quote_is_rejected():
     """原文说「没有开展研发」，模型给 true：必须拒绝（M2 在 #92 复审 P1）。"""
 

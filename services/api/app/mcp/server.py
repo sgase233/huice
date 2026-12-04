@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from decimal import Decimal, InvalidOperation
 
 from ..assistant.model import ModelExtractionError, _validated
 from ..domain.rules import FACT_UNITS
@@ -28,6 +29,8 @@ _CNY_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "CNY")
 _PERSON_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "person")
 #: 布尔类字段：原文里的肯定/否定说法要能复核（M2 在 #92 复审 P1）。
 _BOOLEAN_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "boolean")
+#: 比例类字段：原文的百分比要能换算复核（画像里存小数，4% = 0.04）。
+_RATIO_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "ratio")
 
 #: 每个布尔字段的 (否定说法, 肯定说法, 是否先判否定)。
 #: 「没有开展研发」里同时含「开展研发」，所以否定必须先判；「无不良记录」里含「不良记录」，
@@ -246,6 +249,17 @@ def _check_against_source(candidates, source: str) -> None:
             if confirmed_bool is None:
                 raise ToolError("value_not_confirmed")
             if confirmed_bool is not item.value:
+                raise ToolError("value_mismatch")
+        elif item.key in _RATIO_KEYS:
+            match = re.search(r"(\d+(?:\.\d+)?)\s*%", item.quote)
+            if match is None:
+                raise ToolError("value_not_confirmed")
+            try:
+                expected_ratio = Decimal(match.group(1)) / Decimal(100)
+                given_ratio = Decimal(str(item.value))
+            except (InvalidOperation, ValueError):
+                raise ToolError("value_not_confirmed") from None
+            if given_ratio != expected_ratio:
                 raise ToolError("value_mismatch")
 
         years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
