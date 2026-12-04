@@ -600,13 +600,16 @@ def _agent_prompt(tools: list[dict]) -> str:
     return "\n".join(lines)
 
 
+#: 上下文预算截断时，给用户的显式提示（M2 在 #92 复审 P1）。
+_TRUNCATED_NOTICE = "（较早的对话超出上下文预算，已被截断；若刚提到的信息没有出现在草稿里，请再补充一次。）"
+
+
 def _agent_summary(
     llm,
     *,
     text: str,
     messages: list[ConversationMessage],
     file_pages: list[FilePage],
-    conversation: list[ConversationMessage] | None,
     current_values: dict[tuple[str, str], object],
 ) -> tuple[AssistantReply | None, object | None]:
     """模型主导的 `@惠说惠做`：模型先判信息是否齐全，再调工具或追问。
@@ -625,21 +628,25 @@ def _agent_summary(
     except McpError:
         return None, None
 
-    trimmed, trimmed_pages, _ = _within_budget(messages, file_pages)
+    trimmed, trimmed_pages, truncated = _within_budget(messages, file_pages)
     source = "\n".join([item.text for item in trimmed] + [page.text for page in trimmed_pages])
     if not source.strip():
         return None, None
 
-    lines = [
-        ("助手" if getattr(item, "role", "user") == "assistant" else "用户") + "：" + item.text
-        for item in (conversation or [])[-6:]
-    ]
-    transcript = "\n".join(lines)
+    # 用**预算内的全部用户原话**，而不是最近 6 条：用户先说事实、隔几句再 @ 整理时，
+    # 模型不能看不到那条事实（M2 在 #92 复审 P1）。
+    transcript = "\n".join("用户：" + item.text for item in trimmed)
     materials = "\n".join(
         f"[{page.name} 第{page.page}页] {page.text}" for page in trimmed_pages
     )
+    notice = (
+        "注意：较早的对话因上下文预算已被截断，以下不是全部历史。\n"
+        if truncated
+        else ""
+    )
     user = (
-        ("对话背景：\n" + transcript + "\n\n" if transcript else "")
+        notice
+        + ("对话内容：\n" + transcript + "\n\n" if transcript else "")
         + ("材料：\n" + materials + "\n\n" if materials else "")
         + "本轮用户："
         + text
@@ -669,9 +676,10 @@ def _agent_summary(
         return (
             AssistantReply(
                 kind="clarification",
-                text=question,
+                text=question + ("\n" + _TRUNCATED_NOTICE if truncated else ""),
                 questions=[question],
                 usage=_usage_of_usage(usage),
+                truncated=truncated,
             ),
             usage,
         )
@@ -751,9 +759,11 @@ def _agent_summary(
     return (
         AssistantReply(
             kind="profile_draft",
-            text="已整理出画像草稿，点击卡片核对并保存。",
+            text="已整理出画像草稿，点击卡片核对并保存。"
+            + ("\n" + _TRUNCATED_NOTICE if truncated else ""),
             items=items,
             usage=_usage_of_usage(usage),
+            truncated=truncated,
         ),
         usage,
     )
@@ -806,7 +816,6 @@ def build_reply(
             text=text,
             messages=messages,
             file_pages=file_pages or [],
-            conversation=conversation,
             current_values=current_values,
         )
         if agent_reply is not None:

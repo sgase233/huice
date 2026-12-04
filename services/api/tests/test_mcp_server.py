@@ -97,6 +97,30 @@ def test_a_paraphrased_quote_is_rejected_by_the_tool():
     assert caught.value.kind == "tool_error"
 
 
+def test_a_value_that_contradicts_the_quote_is_rejected():
+    """引文正确但金额不对：不能只验引文存在，还要复核换算结果（M2 在 #92 复审 P1）。"""
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026 年研发费用 12 万元", "items": [_item(value="990000.00")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_year_that_contradicts_the_quote_is_rejected():
+    item = _item(period={"startDate": "2025-01-01", "endDate": "2025-12-31"})
+
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026 年研发费用 12 万元", "items": [item]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
 def test_an_unknown_tool_is_rejected():
     with pytest.raises(client.McpError):
         client.call_tool("drop_everything", {})

@@ -459,8 +459,9 @@ def test_the_agent_builds_the_draft_through_the_tool():
     assert item.value == "120000.00"
     assert item.current_value == "100000.00"
     assert item.evidence[0].message_id == "c1"
-    # 说明书与对话背景一起给到模型
-    assert "助手：好的，请发送 @惠说惠做。" in llm.user_prompts[0]
+    # 说明书与预算内的用户原话一起给到模型
+    assert "对话内容：" in llm.user_prompts[0]
+    assert "用户：" + SOURCE in llm.user_prompts[0]
 
 
 def test_the_agent_prompt_includes_uploaded_material():
@@ -515,6 +516,68 @@ def test_an_invalid_tool_payload_falls_back_to_the_rules():
     assert reply.kind == "profile_draft"
     assert {item.key for item in reply.items} == {"rdExpense", "revenue"}
     assert reply.usage is not None and reply.usage.input_tokens == 9
+
+
+def test_a_wrong_value_from_the_model_falls_back_to_the_rules():
+    """模型给的金额/年度与原文矛盾时，工具拒绝，按原文规则重新出草稿。"""
+
+    payload = json.dumps(
+        {
+            "action": "build_profile_draft",
+            "arguments": {
+                "items": [
+                    {
+                        "key": "rdExpense",
+                        "value": "990000.00",
+                        "unit": "CNY",
+                        "period": {"startDate": "2025-01-01", "endDate": "2025-12-31"},
+                        "quote": "2026 年研发费用 12 万元",
+                    }
+                ]
+            },
+        },
+        ensure_ascii=False,
+    )
+    reply = build_reply(
+        text="@惠说惠做",
+        messages=[ConversationMessage(id="c1", text=SOURCE)],
+        current_values={},
+        llm=ToolLlm(payload),
+    )
+
+    assert reply.kind == "profile_draft"
+    items = {item.key: item for item in reply.items}
+    assert items["rdExpense"].value == "120000.00"
+    assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"
+    assert reply.usage is not None and reply.usage.input_tokens == 9
+
+
+def test_the_agent_prompt_keeps_earlier_budgeted_messages():
+    """先报事实、隔几句再 @ 整理：预算内的用户原话都要进提示词（M2 在 #92 复审 P1）。"""
+
+    messages = [ConversationMessage(id="c0", text="2026年研发费用12万元")]
+    messages += [ConversationMessage(id=f"c{i}", text=f"第{i}条闲聊") for i in range(1, 10)]
+    llm = ToolLlm('{"action": "clarify", "question": "研发费用属于哪个年度？"}')
+    build_reply(text="@惠说惠做", messages=messages, current_values={}, llm=llm)
+
+    assert "2026年研发费用12万元" in llm.user_prompts[0]
+    assert "第9条闲聊" in llm.user_prompts[0]
+
+
+def test_a_truncated_context_is_reported_to_the_user():
+    """超出预算被截断时，模型要知道、回复里也要有提示。"""
+
+    messages = [ConversationMessage(id="c0", text="2026年研发费用12万元")]
+    messages += [
+        ConversationMessage(id=f"c{i}", text="这是一条用于占位的闲聊。") for i in range(1, 26)
+    ]
+    llm = ToolLlm('{"action": "clarify", "question": "请问研发费用是多少？"}')
+    reply = build_reply(text="@惠说惠做", messages=messages, current_values={}, llm=llm)
+
+    assert reply.kind == "clarification"
+    assert reply.truncated is True
+    assert "截断" in llm.user_prompts[0]
+    assert "截断" in reply.text
 
 
 def test_a_question_after_an_incomplete_fact_reaches_the_model():

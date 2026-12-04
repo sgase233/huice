@@ -16,9 +16,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 from ..assistant.model import ModelExtractionError, _validated
+from ..domain.rules import FACT_UNITS
+
+#: 金额类字段：值和年度必须能从来源原句里复核出来（M2 在 #92 复审 P1）。
+_CNY_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "CNY")
 
 SERVER_NAME = "huice-assistant-tools"
 SERVER_VERSION = "1.0.0"
@@ -83,6 +88,59 @@ class ToolError(Exception):
     """工具执行失败（参数/校验问题）；按 MCP 规范放在 result.isError 里返回。"""
 
 
+#: 引文/来源里出现的年度；只用于「模型给的期间是否与原文一致」的复核。
+_YEAR_RE = re.compile(r"(20\d{2})\s*年")
+
+
+def _check_against_source(candidates, source: str) -> None:
+    """模型给的金额/年度必须能从来源原句里复核出来（M2 在 #92 复审 P1）。
+
+    规则层对同一段来源跑一遍 ``analyse``，用它已经能做对的「金额换算 + 年度归属」做基准：
+
+    - 金额类字段：必须找到同字段、同句的规则候选，且值、期间年份完全一致；
+      找不到（原文里没有可换算的金额）也拒绝——无法确认就不放行；
+    - 其它字段：引文里明确写了年份时，期间年份必须与引文一致（年份来自上下文的仍允许）。
+    """
+
+    from ..assistant.service import ConversationMessage, analyse
+
+    expected = analyse([ConversationMessage(id="__mcp_source__", text=source)]).candidates
+    for item in candidates:
+        related = [
+            candidate
+            for candidate in expected
+            if candidate.key == item.key
+            and (candidate.quote in item.quote or item.quote in candidate.quote)
+        ]
+        if item.key in _CNY_KEYS:
+            if not related:
+                raise ToolError("value_not_confirmed")
+            # 同一句里后者为准，与去重口径一致
+            reference = related[-1]
+            if str(reference.value) != str(item.value):
+                raise ToolError("value_mismatch")
+            if reference.period is None:
+                raise ToolError("period_not_confirmed")
+            if (
+                item.start.year != reference.period.start_date.year
+                or item.end.year != reference.period.end_date.year
+            ):
+                raise ToolError("period_mismatch")
+            continue
+
+        years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
+        reference = related[-1] if related else None
+        if reference is not None and reference.period is not None:
+            # 规则层已经把年度归对了（如行业），期间必须与它一致
+            if (
+                item.start.year != reference.period.start_date.year
+                or item.end.year != reference.period.end_date.year
+            ):
+                raise ToolError("period_mismatch")
+        elif years and not (item.start.year in years and item.end.year in years):
+            raise ToolError("period_mismatch")
+
+
 def _draft(arguments: dict) -> dict:
     items = arguments.get("items")
     source = arguments.get("source")
@@ -92,6 +150,7 @@ def _draft(arguments: dict) -> dict:
         candidates = _validated({"items": items}, source)
     except ModelExtractionError:
         raise ToolError("invalid_items") from None
+    _check_against_source(candidates, source)
     return {
         "count": len(candidates),
         "items": [
