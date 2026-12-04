@@ -322,3 +322,24 @@ def test_industry_gets_a_year_from_the_next_sentence_or_message():
     )
     reversed_items = {item.key: item for item in reverse.items}
     assert reversed_items["industry"].period.start_date.isoformat() == "2026-01-01"
+
+def test_a_correction_inside_the_same_message_wins():
+    """同一句话里先说 12 万、再说「更正，15 万」：以更正为准。"""
+
+    text = "2026年研发费用12万元。更正，2026年研发费用15万元"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    [item] = reply.items
+    assert item.value == "150000.00"
+    assert "更正" in item.evidence[0].quote
+
+
+def test_each_amount_takes_the_year_next_to_it():
+    """一句话里两个年份：2024 归营业收入、2026 归研发费用。"""
+
+    text = "2024年营业收入20万元，2026年研发费用12万元"
+    reply = build_reply(text="@惠说惠做", messages=[_user("c1", text)], current_values={})
+
+    items = {item.key: item for item in reply.items}
+    assert items["revenue"].period.start_date.isoformat() == "2024-01-01"
+    assert items["rdExpense"].period.start_date.isoformat() == "2026-01-01"

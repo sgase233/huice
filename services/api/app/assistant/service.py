@@ -79,8 +79,11 @@ class Candidate:
     end_date: date | None = None
     #: 模型给的单位；规则层为 None（按字段默认值推断）。
     unit: str | None = None
-    #: 在会话里出现的顺序（越大越新）。同字段同期间冲突时以最新为准。
+    #: 在会话里出现的顺序（轮次）。
     order: int = 0
+    #: 在「句子流」里的位置：同一条消息内的两句话靠它比较先后，
+    #: 否则同消息里的更正会被当成并列而保留旧值（M2 在 #92 复审 P1）。
+    seq: int = 0
 
     @property
     def period(self) -> Period | None:
@@ -219,12 +222,24 @@ def analyse(
             message_id = None
             file_id, page_no = page_obj.file_id, page_obj.page
 
-        year_match = _YEAR.search(sentence)
-        year = int(year_match.group("year")) if year_match else None
-        if year is not None:
-            current_year = year
-            year_events.append((position, year))
-            analysis.year = year
+        # 一年可能出现多次（「2024 年营业收入…，2026 年研发费用…」），
+        # 每个金额取它前面最近的那个年份；前面没有就取后面最近的那个。
+        years_in_sentence = [
+            (match.start(), int(match.group("year"))) for match in _YEAR.finditer(sentence)
+        ]
+        sentence_year = years_in_sentence[-1][1] if years_in_sentence else None
+        if sentence_year is not None:
+            current_year = sentence_year
+            for _, value_year in years_in_sentence:
+                year_events.append((position, value_year))
+            analysis.year = sentence_year
+
+        def nearest_year(offset: int) -> int | None:
+            before = [item for item in years_in_sentence if item[0] <= offset]
+            if before:
+                return max(before)[1]
+            after = [item for item in years_in_sentence if item[0] > offset]
+            return min(after)[1] if after else None
 
         for amount_match in _AMOUNT.finditer(sentence):
             value = _money(amount_match.group("num"), amount_match.group("unit"))
@@ -234,6 +249,7 @@ def analyse(
             key = _key_for(prefix) or _key_for(sentence)
             if key is None:
                 continue
+            own_year = nearest_year(amount_match.start())
             analysis.candidates.append(
                 Candidate(
                     key=key,
@@ -242,11 +258,12 @@ def analyse(
                     message_id=message_id,
                     file_id=file_id,
                     page=page_no,
-                    year=year or current_year,
+                    year=own_year or current_year,
                     order=order,
+                    seq=position,
                 )
             )
-            if year is None and current_year is None:
+            if own_year is None and current_year is None:
                 pending.append((len(analysis.candidates) - 1, position))
 
         industry = _industry_candidate(sentence, message_id or (file_id or ""))
@@ -260,11 +277,12 @@ def analyse(
                     file_id=file_id,
                     page=page_no,
                     # 行业同样要挂期间（画像里行业是按年度存的），所以也要参与年度回填
-                    year=year or current_year,
+                    year=sentence_year or current_year,
                     order=order,
+                    seq=position,
                 )
             )
-            if year is None and current_year is None:
+            if sentence_year is None and current_year is None:
                 pending.append((len(analysis.candidates) - 1, position))
 
     # 金额出现在所有年份之前（「先金额、后补年度」）：取它之后最近的一次年份。
@@ -283,6 +301,7 @@ def analyse(
                     year=later,
                     unit=item.unit,
                     order=item.order,
+                    seq=item.seq,
                 )
 
     for item in analysis.candidates:
@@ -391,10 +410,11 @@ def _dedupe(candidates: list[Candidate]) -> list[Candidate]:
         current = best.get(key)
         if current is None:
             best[key] = item
-        elif item.order > current.order:
+        elif (item.order, item.seq) > (current.order, current.seq):
             best[key] = item
-        elif item.order == current.order and current.file_id is None and item.file_id is not None:
-            best[key] = item
+        elif (item.order, item.seq) == (current.order, current.seq):
+            if current.file_id is None and item.file_id is not None:
+                best[key] = item
     return list(best.values())
 
 
@@ -455,6 +475,7 @@ def _model_analysis(
                 end_date=item.end,
                 unit=item.unit,
                 order=order_index,
+                seq=order_index,
             )
         )
     analysis.usage = extraction.usage
