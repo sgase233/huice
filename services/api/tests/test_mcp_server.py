@@ -261,6 +261,51 @@ def test_a_period_from_the_surrounding_context_is_accepted():
     assert item["start"] == "2026-01-01"
 
 
+def _date_item(**overrides) -> dict:
+    item = {
+        "key": "establishedDate",
+        "value": "2020-01-01",
+        "unit": "date",
+        "period": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+        "quote": "2026年公司成立日期为2020-01-01",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_date_that_contradicts_the_quote_is_rejected():
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {
+                "source": "2026年公司成立日期为2020-01-01",
+                "items": [_date_item(value="2010-01-01")],
+            },
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
+def test_a_date_matching_the_quote_is_accepted():
+    result = client.call_tool(
+        "build_profile_draft",
+        {"source": "2026年公司成立日期为2020-01-01", "items": [_date_item()]},
+    )
+
+    [item] = result["items"]
+    assert item["value"] == "2020-01-01"
+
+
+def test_a_year_only_quote_cannot_confirm_a_date():
+    with pytest.raises(client.McpError) as caught:
+        client.call_tool(
+            "build_profile_draft",
+            {"source": "2026年公司成立于2020年", "items": [_date_item(quote="2026年公司成立于2020年")]},
+        )
+
+    assert caught.value.kind == "tool_error"
+
+
 def test_an_unknown_tool_is_rejected():
     with pytest.raises(client.McpError):
         client.call_tool("drop_everything", {})

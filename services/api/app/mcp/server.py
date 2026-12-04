@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from ..assistant.model import ModelExtractionError, _validated
@@ -31,6 +32,26 @@ _PERSON_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "per
 _BOOLEAN_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "boolean")
 #: 比例类字段：原文的百分比要能换算复核（画像里存小数，4% = 0.04）。
 _RATIO_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "ratio")
+#: 日期类字段：原文里的完整日期要能对得上（M2 在 #92 复审 P1）。
+_DATE_KEYS = frozenset(key for key, unit in FACT_UNITS.items() if unit == "date")
+
+#: 完整日期：``2020-01-01`` 或 ``2020年1月1日``；只写年份不算可确认的日期。
+_ISO_DATE_RE = re.compile(r"(20\d{2})-(\d{1,2})-(\d{1,2})")
+_CN_DATE_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+
+
+def _confirmed_dates(text: str) -> set[str]:
+    """原文里出现的完整日期（统一成 ``YYYY-MM-DD``）。"""
+
+    dates: set[str] = set()
+    for pattern in (_ISO_DATE_RE, _CN_DATE_RE):
+        for match in pattern.finditer(text):
+            year, month, day = (int(part) for part in match.groups())
+            try:
+                dates.add(date(year, month, day).isoformat())
+            except ValueError:
+                continue
+    return dates
 
 #: 每个布尔字段的 (否定说法, 肯定说法, 是否先判否定)。
 #: 「没有开展研发」里同时含「开展研发」，所以否定必须先判；「无不良记录」里含「不良记录」，
@@ -200,7 +221,7 @@ def _check_against_source(candidates, source: str) -> None:
     - 规则层对同一字段、同一句话给出过候选时，值以它为准（所有单位都适用）；
     - 金额类字段找不到规则候选就拒绝——原文里没有可换算的金额，无法确认；
     - 人数按原文「N 人」复核，行业按行业表复核，布尔按原文的肯定/否定说法复核，
-      无法确认时不放行；
+      比例按百分比换算复核，日期要求原文出现同一个完整日期；无法确认时不放行；
     - 期间与规则层确认过的**完整起止日期**比较；只写了年度时必须是整年
       （不能用 2026-06 的区间冒充 2026 年度事实，M2 在 #92 复审 P2）；
     - 引文没写年份时，用会话顺序里最近提到的年份确认期间；连上下文都没有年份就拒绝
@@ -260,6 +281,12 @@ def _check_against_source(candidates, source: str) -> None:
             except (InvalidOperation, ValueError):
                 raise ToolError("value_not_confirmed") from None
             if given_ratio != expected_ratio:
+                raise ToolError("value_mismatch")
+        elif item.key in _DATE_KEYS:
+            confirmed_dates = _confirmed_dates(item.quote)
+            if not confirmed_dates:
+                raise ToolError("value_not_confirmed")
+            if str(item.value) not in confirmed_dates:
                 raise ToolError("value_mismatch")
 
         years = {int(match.group(1)) for match in _YEAR_RE.finditer(item.quote)}
