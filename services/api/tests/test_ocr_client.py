@@ -105,6 +105,28 @@ def test_the_request_path_sent_upstream_has_no_added_slash():
     assert seen["url"].endswith("/ocr/web-image")
 
 
+def test_words_blocks_are_joined_when_the_response_has_no_text_field():
+    """真实 ``web-image`` 回包只有 ``words_block_list``，没有 ``text``。"""
+
+    def transport(*args):
+        return 200, json.dumps(
+            {
+                "result": {
+                    "words_block_count": 2,
+                    "words_block_list": [
+                        {"words": "2026年研发费用", "confidence": 0.99},
+                        {"words": "120万元", "confidence": 0.95},
+                    ],
+                }
+            }
+        ).encode()
+
+    result = _client(transport).recognize(b"\x89PNG")
+
+    assert result.text == "2026年研发费用\n120万元"
+    assert result.confidences == (0.99, 0.95)
+
+
 def test_a_successful_call_returns_text_and_confidences():
     seen: dict = {}
 

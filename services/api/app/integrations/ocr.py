@@ -180,11 +180,20 @@ class OcrClient:
             raise OcrError("invalid_output") from None
 
         result = body.get("result") or {}
+        blocks = [item for item in (result.get("words_block_list") or []) if isinstance(item, dict)]
+        # 真实回包（``web-image``）只有 ``words_block_list``，没有聚合好的 ``text``；
+        # 文档里的 ``text`` 并非所有接口都给，所以两种都认，按行拼回。
         text = str(result.get("text") or "").strip()
+        if not text:
+            text = "\n".join(
+                word
+                for word in (str(item.get("words") or "").strip() for item in blocks)
+                if word
+            )
         confidences = tuple(
             float(item["confidence"])
-            for item in (result.get("words_block_list") or [])
-            if isinstance(item, dict) and isinstance(item.get("confidence"), (int, float))
+            for item in blocks
+            if isinstance(item.get("confidence"), (int, float))
         )
         if not text:
             raise OcrError("no_text")
