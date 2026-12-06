@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiRequestError, invalidateRequests, setCsrfToken } from './api/client';
 import type { SessionResponse } from './api/types';
 import RealApp from './RealApp';
 import ThemeToggle from './components/ThemeToggle';
+import './styles/home-demo.css';
+import './styles/login-demo.css';
 
 function AuthLayout({ children }: { children: React.ReactNode }) {
   return <div className="app-shell"><header className="site-header"><div className="header-inner"><a className="brand" href="/" aria-label="惠策协同首页"><span className="brand-mark" aria-hidden="true">惠</span><span><strong>惠策协同</strong><small>企业政策核对工作台</small></span></a><ThemeToggle /></div></header><main className="main-content auth-content">{children}</main></div>;
@@ -15,6 +17,8 @@ export default function AuthApp() {
   const [mode, setMode] = useState<'login' | 'register'>(() =>
     new URLSearchParams(location.search).get('auth') === 'register' ? 'register' : 'login'
   );
+  const [shownMode, setShownMode] = useState(mode);
+  const formScroll = useRef<HTMLDivElement>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [company, setCompany] = useState('');
@@ -25,6 +29,14 @@ export default function AuthApp() {
   const [reviewerKey, setReviewerKey] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (mode === shownMode) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setShownMode(mode); return; }
+    const timer = window.setTimeout(() => setShownMode(mode), 300);
+    return () => window.clearTimeout(timer);
+  }, [mode, shownMode]);
+  useEffect(() => { if (formScroll.current) formScroll.current.scrollTop = 0; }, [shownMode]);
 
   function showError(error: unknown) {
     if (error instanceof ApiRequestError && error.code === 'STALE_REQUEST') return;
@@ -76,8 +88,39 @@ export default function AuthApp() {
   if (loading) return <AuthLayout><p>正在恢复会话…</p></AuthLayout>;
   if (gate) return <AuthLayout><section className="panel"><h1>演示入口已失效</h1><p role="alert">{notice}</p><a href="/">返回演示入口</a><button onClick={() => { setLoading(true); void api.currentSession().then(result => accept(result.data)).catch(restoreError).finally(() => setLoading(false)); }}>重新检查会话</button></section></AuthLayout>;
   if (session) return <RealApp key={session.user.id} user={session.user} onLogout={async () => { await api.logout(); invalidateRequests(); setSession(null); setCsrfToken(null); clearForm(); setNotice('已退出。'); }} onChangePassword={async (currentPassword, newPassword) => { await api.changePassword({ currentPassword, newPassword }); invalidateRequests(); setSession(null); setCsrfToken(null); clearForm(); setNotice('密码已更新，请重新登录。'); }} onEnterpriseCreated={id => setSession(current => current ? { ...current, user: { ...current.user, enterpriseId: id } } : current)} />;
-  return <AuthLayout><section className="panel auth-card"><h1>{mode === 'login' ? '登录' : '注册'}</h1>
-    {notice && <p role="alert">{notice}</p>}
-    <><form onSubmit={event => void submit(event)}><label className="auth-field"><input placeholder="请输入用户名" required value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" /><span>用户名</span></label><label className="auth-field"><input placeholder="请输入密码" type="password" required minLength={mode === 'register' ? 12 : 1} maxLength={128} value={password} onChange={e => setPassword(e.target.value)} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} /><span>密码</span></label>{mode === 'register' && <><label className="auth-field"><input placeholder="请输入企业名称" required={!reviewerKey} value={company} onChange={e => setCompany(e.target.value)} /><span>企业名称</span></label><label className="auth-field"><input placeholder="请输入地区代码" required={!!company} value={region} onChange={e => setRegion(e.target.value)} /><span>地区代码</span></label><label className="auth-field"><input placeholder="请输入行业代码" required={!!company} value={industry} onChange={e => setIndustry(e.target.value)} /><span>行业代码</span></label><label className="auth-date">期间开始<input type="date" required value={start} onChange={e => setStart(e.target.value)} /></label><label className="auth-date">期间结束<input type="date" required value={end} onChange={e => setEnd(e.target.value)} /></label><label className="auth-field"><input placeholder="请输入审核员注册密钥（选填）" type="password" value={reviewerKey} onChange={e => setReviewerKey(e.target.value)} /><span>审核员注册密钥（仅审核员）</span></label><p>企业账号须填写企业名称、地区和行业；审核员可不绑定企业，若填写企业资料则会创建并绑定该企业。用户名规范化后须为 3—32 位字母、数字、下划线、点或连字符。</p></>}<button className="auth-primary" disabled={busy}>{mode === 'login' ? '登录' : '注册'}</button></form><button className="auth-secondary" disabled={busy} onClick={() => { setPassword(''); setReviewerKey(''); setMode(mode === 'login' ? 'register' : 'login'); setNotice(''); }}>{mode === 'login' ? '注册账号' : '返回登录'}</button></>
-  </section></AuthLayout>;
+  return <div className="hd login-demo">
+    <header className="hd-top"><div className="hd-wrap hd-nav">
+      <a className="hd-brand" href="/" aria-label="惠策协同首页"><b>惠</b>惠策协同</a>
+      <nav aria-label="主题设置"><ThemeToggle /></nav>
+    </div></header>
+    <main className="login-demo-main">
+      <section className={`login-demo-card${mode === 'register' ? ' is-register' : ''}`} aria-label="登录注册">
+        <div className="login-demo-form-side">
+          <div ref={formScroll} className={`login-demo-scroll${mode !== shownMode ? ' is-fading' : ''}`} inert={mode !== shownMode}>
+            <form onSubmit={event => void submit(event)}>
+              <h1>{shownMode === 'login' ? '登录' : '注册'}</h1>
+              <p className="login-demo-intro">{shownMode === 'register' ? '填写信息，开始使用惠策协同' : '欢迎回来，继续核对政策信息'}</p>
+              {notice && <p className="login-demo-notice" role="alert">{notice}</p>}
+              <label className="auth-field"><input placeholder="请输入用户名" required value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" /><span>用户名</span></label>
+              <label className="auth-field"><input placeholder="请输入密码" type="password" required minLength={shownMode === 'register' ? 12 : 1} maxLength={128} value={password} onChange={e => setPassword(e.target.value)} autoComplete={shownMode === 'register' ? 'new-password' : 'current-password'} /><span>密码</span></label>
+              {shownMode === 'register' && <>
+                <label className="auth-field"><input placeholder="请输入企业名称" required={!reviewerKey} value={company} onChange={e => setCompany(e.target.value)} /><span>企业名称</span></label>
+                <label className="auth-field"><input placeholder="请输入地区代码" required={!!company} value={region} onChange={e => setRegion(e.target.value)} /><span>地区代码</span></label>
+                <label className="auth-field"><input placeholder="请输入行业代码" required={!!company} value={industry} onChange={e => setIndustry(e.target.value)} /><span>行业代码</span></label>
+                <div className="login-demo-dates"><label>期间开始<input type="date" required value={start} onChange={e => setStart(e.target.value)} /></label><label>期间结束<input type="date" required value={end} onChange={e => setEnd(e.target.value)} /></label></div>
+                <label className="auth-field"><input placeholder="请输入审核员注册密钥（选填）" type="password" value={reviewerKey} onChange={e => setReviewerKey(e.target.value)} /><span>审核员注册密钥（仅审核员）</span></label>
+                <p className="login-demo-help">企业账号须填写企业名称、地区和行业；审核员可不绑定企业，若填写企业资料则会创建并绑定该企业。用户名规范化后须为 3—32 位字母、数字、下划线、点或连字符。</p>
+              </>}
+              <button className="login-demo-submit" disabled={busy}>{shownMode === 'login' ? '登录' : '注册'}</button>
+            </form>
+          </div>
+        </div>
+        <div className="login-demo-overlay"><div className={`login-demo-message${mode !== shownMode ? ' is-fading' : ''}`}>
+          <h2>{shownMode === 'register' ? '欢迎回来' : '你好，朋友'}</h2>
+          <p>{shownMode === 'register' ? '已有账号？登录后继续查看政策信息。' : '创建账号，从企业情况出发核对政策信息。'}</p>
+          <button type="button" aria-label={shownMode === 'login' ? '注册账号' : '返回登录'} disabled={busy || mode !== shownMode} onClick={() => { setPassword(''); setReviewerKey(''); setMode(mode === 'login' ? 'register' : 'login'); setNotice(''); }}>{shownMode === 'login' ? '注册' : '登录'}</button>
+        </div></div>
+      </section>
+    </main>
+  </div>;
 }
