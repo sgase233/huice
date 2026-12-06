@@ -211,7 +211,10 @@ nginx 需要：
 
 - `443` 站点根目录 `/opt/huice/web`，SPA 回退到 `index.html`；
 - `/api/v1/` 反代到 `127.0.0.1:8000`，保留 `Host`、`X-Forwarded-*`；
+- `/api/v1/workbench/agent-events`（SSE）单独精确匹配：`proxy_http_version 1.1`、`Connection ""`、`proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 3600s` 与 `X-Accel-Buffering: no`；否则事件会被 nginx 缓冲到连接结束才到达；
 - `index.html` 不缓存，`/assets/` 长缓存。
+
+工作台实时事件按**单 worker**设计（进程内 channel）；不要用 `--workers >1` 启动 uvicorn。
 
 模板与脚本：`infra/deploy/nginx-huice-site.conf`、`infra/deploy/enable-tls.sh --web-root /opt/huice/web`。
 

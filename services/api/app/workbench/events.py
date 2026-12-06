@@ -1,0 +1,200 @@
+"""工作台状态卡的事件模型与进程内分发。
+
+边界（与设计文档一致）：
+
+- 只承载展示字段：阶段、状态、序号、政策 id 与政策序号；不写业务内容、不落库；
+- 发布失败只丢事件，业务请求照常完成；
+- 首版单 worker：channel 与 operation 序号都是进程内存，重启即清空。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from queue import Empty, Full, Queue
+from threading import Lock
+from typing import Literal
+from uuid import UUID, uuid4
+
+logger = logging.getLogger(__name__)
+
+WorkbenchStage = Literal[
+    "ingestion", "extraction", "profile", "explanation", "evaluation", "operation"
+]
+WorkbenchState = Literal["started", "completed", "degraded", "failed"]
+
+#: 单条连接的队列长度；满时丢最旧，避免慢客户端拖住业务线程。
+DEFAULT_QUEUE_SIZE = 64
+#: channel 空闲多久后由下一次操作顺手清理（秒）。
+DEFAULT_CHANNEL_TTL = 3600.0
+#: operation 的序号记录保留多久（秒）。
+DEFAULT_OPERATION_TTL = 600.0
+
+
+@dataclass(slots=True)
+class Channel:
+    id: UUID
+    owner: str
+    queue: Queue[dict]
+    created_at: float
+    last_seen: float
+
+
+@dataclass(slots=True)
+class _OperationState:
+    sequence: int = 0
+    last_used: float = 0.0
+
+
+class WorkbenchHub:
+    """进程内 channel 注册表与按 operation 分配的递增序号。"""
+
+    def __init__(
+        self,
+        *,
+        queue_size: int = DEFAULT_QUEUE_SIZE,
+        channel_ttl: float = DEFAULT_CHANNEL_TTL,
+        operation_ttl: float = DEFAULT_OPERATION_TTL,
+        clock=time.monotonic,
+    ) -> None:
+        self._queue_size = queue_size
+        self._channel_ttl = channel_ttl
+        self._operation_ttl = operation_ttl
+        self._clock = clock
+        self._channels: dict[UUID, Channel] = {}
+        self._operations: dict[UUID, _OperationState] = {}
+        self._lock = Lock()
+
+    # --- channel -----------------------------------------------------
+    def open_channel(self, owner: str) -> Channel:
+        now = self._clock()
+        with self._lock:
+            self._purge_locked(now)
+            channel = Channel(
+                id=uuid4(),
+                owner=owner,
+                queue=Queue(maxsize=self._queue_size),
+                created_at=now,
+                last_seen=now,
+            )
+            self._channels[channel.id] = channel
+            return channel
+
+    def channel_for(self, channel_id: UUID, owner: str) -> Channel | None:
+        now = self._clock()
+        with self._lock:
+            channel = self._channels.get(channel_id)
+            if channel is None:
+                return None
+            if now - channel.last_seen > self._channel_ttl:
+                self._channels.pop(channel_id, None)
+                return None
+            if channel.owner != owner:
+                return None
+            channel.last_seen = now
+            return channel
+
+    def close_channel(self, channel_id: UUID) -> None:
+        with self._lock:
+            self._channels.pop(channel_id, None)
+
+    def publish(self, channel: Channel, event: dict) -> None:
+        """非阻塞入队；队满丢最旧。任何异常都不向业务层传播。"""
+
+        try:
+            self._enqueue(channel, event)
+        except Exception:  # noqa: BLE001 - 展示层失败不能影响业务
+            logger.warning("工作台事件入队失败 operation=%s", event.get("operationId"), exc_info=True)
+
+    def publish_event(self, channel: Channel, operation_id: UUID, event: dict) -> None:
+        """在同一把锁里「取号 + 入队」：并发阶段不会出现后取号先发布。"""
+
+        now = self._clock()
+        try:
+            with self._lock:
+                self._purge_locked(now)
+                state = self._operations.setdefault(operation_id, _OperationState())
+                state.sequence += 1
+                state.last_used = now
+                event["sequence"] = state.sequence
+                self._enqueue(channel, event)
+        except Exception:  # noqa: BLE001 - 展示层失败不能影响业务
+            logger.warning(
+                "工作台事件发布失败 operation=%s stage=%s",
+                operation_id,
+                event.get("stage"),
+                exc_info=True,
+            )
+
+    def _enqueue(self, channel: Channel, event: dict) -> None:
+        try:
+            channel.queue.put_nowait(event)
+        except Full:
+            try:
+                channel.queue.get_nowait()
+            except Empty:  # pragma: no cover - 竞态兜底
+                pass
+            try:
+                channel.queue.put_nowait(event)
+            except Full:  # pragma: no cover - 并发下仍满时直接放弃
+                logger.warning("工作台事件队列已满，丢弃事件 operation=%s", event.get("operationId"))
+
+    # --- operation ---------------------------------------------------
+    def next_sequence(self, operation_id: UUID) -> int:
+        now = self._clock()
+        with self._lock:
+            self._purge_locked(now)
+            state = self._operations.setdefault(operation_id, _OperationState())
+            state.sequence += 1
+            state.last_used = now
+            return state.sequence
+
+    def _purge_locked(self, now: float) -> None:
+        stale_channels = [
+            channel_id
+            for channel_id, channel in self._channels.items()
+            if now - channel.last_seen > self._channel_ttl
+        ]
+        for channel_id in stale_channels:
+            self._channels.pop(channel_id, None)
+        stale_operations = [
+            operation_id
+            for operation_id, state in self._operations.items()
+            if now - state.last_used > self._operation_ttl
+        ]
+        for operation_id in stale_operations:
+            self._operations.pop(operation_id, None)
+
+
+@dataclass(slots=True)
+class WorkbenchOperation:
+    """一次业务请求绑定到某个 channel 的发布句柄。"""
+
+    hub: WorkbenchHub
+    channel: Channel
+    operation_id: UUID
+
+    def emit(
+        self,
+        stage: WorkbenchStage,
+        state: WorkbenchState,
+        *,
+        policy_id: UUID | str | None = None,
+        index: int | None = None,
+        total: int | None = None,
+    ) -> None:
+        event = {
+            "operationId": str(self.operation_id),
+            "stage": stage,
+            "state": state,
+            "occurredAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        if policy_id is not None:
+            event["policyId"] = str(policy_id)
+        if index is not None:
+            event["index"] = index
+        if total is not None:
+            event["total"] = total
+        self.hub.publish_event(self.channel, self.operation_id, event)

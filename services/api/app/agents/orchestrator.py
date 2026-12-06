@@ -60,6 +60,7 @@ def assess(
     llm: LlmClient | None = None,
     cache: EvaluationCache | None = None,
     user_id=None,
+    workbench=None,
 ) -> AssessmentRun:
     trace = TraceRecorder(trace_id=context.trace_id, model_or_rule_version=rules.RULE_VERSION)
     created_at = datetime.now(timezone.utc)
@@ -101,10 +102,16 @@ def assess(
                 object_refs=[{"type": "policy", "id": str(item.id)} for item in snapshots],
             )
 
+            if workbench is not None:
+                workbench.emit("profile", "started")
             facts = rules.FactTable(fact_snapshots(_enterprise_facts(enterprise)))
+            if workbench is not None:
+                workbench.emit("profile", "completed")
             period = (request.period.start_date, request.period.end_date)
             as_of_date = versioning.shanghai_date(request.as_of)
 
+            if workbench is not None:
+                workbench.emit("evaluation", "started")
             evaluations, cache_hits = _evaluate_all(
                 snapshots=snapshots,
                 facts=facts,
@@ -115,6 +122,8 @@ def assess(
                 fact_version=enterprise.fact_version,
                 cache=cache or DISABLED_CACHE,
             )
+            if workbench is not None:
+                workbench.emit("evaluation", "completed")
             evaluation_summary = "；".join(f"{item.policy_id}={item.result}" for item in evaluations)
             if cache_hits:
                 evaluation_summary += f"（其中 {cache_hits}/{len(evaluations)} 项复用缓存求值）"
@@ -150,7 +159,18 @@ def assess(
             model_usages: list[LlmResult] = []
             unknown_usages = 0
             known_refs = {fact.ref for fact in facts.values() if fact.known}
-            for snapshot, evaluation in zip(snapshots, evaluations):
+            total_policies = len(snapshots)
+            for index, (snapshot, evaluation) in enumerate(
+                zip(snapshots, evaluations), start=1
+            ):
+                if workbench is not None:
+                    workbench.emit(
+                        "explanation",
+                        "started",
+                        policy_id=snapshot.id,
+                        index=index,
+                        total=total_policies,
+                    )
                 assessment, usage, failure = _policy_assessment(
                     snapshot=snapshot,
                     evaluation=evaluation,
@@ -165,6 +185,14 @@ def assess(
                     known_refs=known_refs,
                     now=created_at,
                 )
+                if workbench is not None:
+                    workbench.emit(
+                        "explanation",
+                        "degraded" if failure is not None else "completed",
+                        policy_id=snapshot.id,
+                        index=index,
+                        total=total_policies,
+                    )
                 assessments.append(assessment)
                 if usage is not None and usage.usage_known:
                     model_usages.append(usage)

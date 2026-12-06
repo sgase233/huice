@@ -36,6 +36,7 @@ from ..schemas import (
     TraceResponse,
 )
 from ..security import GatedRoute
+from ..workbench.context import bind_operation
 
 router = APIRouter(tags=["public"], route_class=GatedRoute)
 #: 轨迹接口的门禁与公开接口相同；身份放宽到「会话或运维 Bearer」，角色与归属在处理器里判。
@@ -66,14 +67,26 @@ def create_run(request: Request, body: AssessmentInput) -> AssessmentRun:
         period=(body.period.start_date, body.period.end_date),
         request_id=trace_id_of(request),
     )
-    return assess(
-        request=body,
-        context=context,
-        repository=request.app.state.repository,
-        llm=request.app.state.llm,
-        cache=request.app.state.cache,
-        user_id=identity.user_id,
-    )
+    operation = bind_operation(request, identity)
+    if operation is not None:
+        operation.emit("operation", "started")
+    try:
+        result = assess(
+            request=body,
+            context=context,
+            repository=request.app.state.repository,
+            llm=request.app.state.llm,
+            cache=request.app.state.cache,
+            user_id=identity.user_id,
+            workbench=operation,
+        )
+    except Exception:
+        if operation is not None:
+            operation.emit("operation", "failed")
+        raise
+    if operation is not None:
+        operation.emit("operation", "completed")
+    return result
 
 
 @router.get(

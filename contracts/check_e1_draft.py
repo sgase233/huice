@@ -64,6 +64,7 @@ POST_E1_ENDPOINTS = {
     "GET /admin/metrics/review-workload",
     "GET /admin/metrics/assessment-runs",
     "GET /admin/metrics/completeness",
+    "GET /workbench/agent-events",
 }
 IMPACT_KEYS = ("endpoint", "current", "gate", "identity", "roles", "ownership", "csrf", "newFailures")
 CODE_RE = re.compile(r"\b[A-Z][A-Z_]{4,}\b")
