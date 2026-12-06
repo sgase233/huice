@@ -1,0 +1,31 @@
+.login-demo { min-height: 100vh; }
+.login-demo .hd-top { background: var(--cover-base); }
+.login-demo-main { height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: 96px 32px 24px; }
+.login-demo-card { position: relative; width: min(820px, 100%); height: min(520px, 100%); overflow: hidden; border-radius: 26px; background: var(--sheet); box-shadow: 0 15px 40px rgb(0 0 0 / .14); }
+.login-demo-form-side { position: absolute; inset: 0 auto 0 0; width: 50%; transition: transform .6s ease-in-out; }
+.is-register .login-demo-form-side { transform: translateX(100%); }
+.login-demo-scroll { height: 100%; overflow-y: auto; scrollbar-gutter: stable; opacity: 1; transition: opacity .3s ease-in-out; }
+.login-demo-scroll.is-fading, .login-demo-message.is-fading { opacity: 0; }
+.login-demo form { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 42px 54px; }
+.login-demo h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.25; letter-spacing: -.03em; }
+.login-demo-intro { color: var(--sub); margin: 0 0 24px; font-size: 14px; }
+.login-demo form label { display: grid; gap: 6px; margin-bottom: 15px; color: var(--text); font-size: 14px; font-weight: 600; }
+.login-demo form label.auth-field { position: relative; display: block; padding-top: .45rem; }
+.login-demo .auth-field span { background: var(--sheet); }
+.login-demo input { width: 100%; min-width: 0; height: 44px; padding: 0 13px; border: 1px solid var(--rule); border-radius: 7px; background: var(--paper); color: var(--text); font: inherit; }
+.login-demo input:focus-visible, .login-demo button:focus-visible, .login-demo a:focus-visible { outline: 3px solid #b95516; outline-offset: 3px; }
+.login-demo-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.login-demo-help, .login-demo-disclaimer { color: var(--sub); font-size: 12px; line-height: 1.7; }
+.login-demo-help { margin: 0 0 15px; }
+.login-demo-disclaimer { margin: 12px 0 0; text-align: center; }
+.login-demo-notice { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 7px; font-size: 13px; line-height: 1.5; }
+.login-demo-submit { align-self: stretch; min-height: 44px; border: 0; border-radius: 7px; background: var(--cover-base); color: #171717; font: inherit; font-weight: 700; cursor: pointer; }
+.login-demo-overlay { position: absolute; inset: 0 0 0 auto; width: 50%; display: grid; place-items: center; padding: 45px; color: #171717; text-align: center; background: var(--cover-base); border-radius: 160px 0 0 100px; transition: transform .6s ease-in-out, border-radius .6s ease-in-out, background-color .3s; }
+.is-register .login-demo-overlay { transform: translateX(-100%); border-radius: 0 160px 100px 0; }
+.login-demo-message { opacity: 1; transition: opacity .3s ease-in-out; }
+.login-demo-message h2 { font-size: 36px; margin: 0 0 20px; }
+.login-demo-message p { font-size: 15px; line-height: 1.8; margin: 0 auto 30px; max-width: 270px; }
+.login-demo-message button { min-width: 140px; min-height: 44px; border: 1px solid currentColor; border-radius: 7px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+[data-theme="dark"] .login-demo-overlay, [data-theme="dark"] .login-demo-submit { color: #fff; }
+[data-theme="dark"] .login-demo input:focus-visible, [data-theme="dark"] .login-demo button:focus-visible, [data-theme="dark"] .login-demo a:focus-visible { outline-color: #ffb085; }
+@media (prefers-reduced-motion: reduce) { .login-demo-form-side, .login-demo-overlay, .login-demo-scroll, .login-demo-message { transition: none; } }

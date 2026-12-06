@@ -4,9 +4,12 @@ import App from './App';
 import './styles/tokens.css';
 import './styles/app.css';
 import './styles/theme.css';
+import LoginDemo from './pages/LoginDemo';
 
 import HomePage from './pages/HomePage';
-const page = /^\/demo\/home\/?$/.test(location.pathname)
+const page = /^\/demo\/login\/?$/.test(location.pathname)
+  ? <LoginDemo />
+  : /^\/demo\/home\/?$/.test(location.pathname)
   ? <HomePage />
   : <App />;
 
