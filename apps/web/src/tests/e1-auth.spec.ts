@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 const session = (name: string, role: 'enterprise' | 'reviewer', enterpriseId: string | null) => ({ user: { id: name, username: name, role, enterpriseId }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' });
 const error = (code: string) => ({ error: { code, message: code, details: {} }, traceId: 'test' });
 
-for (const theme of ['light', 'dark']) test(`登录注册表单在窄屏下保持按钮间距与浮动标签：${theme}`, async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 800 });
+for (const theme of ['light', 'dark']) test(`登录注册表单在桌面端保持浮动标签与独立切换区：${theme}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(value => localStorage.setItem('huice-theme', value), theme);
   await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401, json: error('UNAUTHENTICATED') }));
   await page.goto('/#enterprise');
@@ -16,7 +16,7 @@ for (const theme of ['light', 'dark']) test(`登录注册表单在窄屏下保�
   await expect.poll(async () => (await label.boundingBox())!.y - (await username.boundingBox())!.y).toBeLessThan(2);
   const login = await page.getByRole('button', { name: '登录', exact: true }).boundingBox();
   const register = await page.getByRole('button', { name: '注册账号' }).boundingBox();
-  expect(register!.y - (login!.y + login!.height)).toBeGreaterThanOrEqual(8);
+  expect(register!.x).toBeGreaterThan(login!.x + login!.width);
   await page.screenshot({ path: `test-results/auth-login-${theme}.png`, fullPage: true, animations: 'disabled' });
   await page.getByRole('button', { name: '注册账号' }).click();
   await expect(page.getByLabel('企业名称')).toHaveAttribute('placeholder', '请输入企业名称');
@@ -36,6 +36,7 @@ test('registration validates normalized username and displays server field error
   await page.route('**/api/v1/auth/register', route => route.fulfill({ status: 422, json: { error: { code: 'VALIDATION_ERROR', message: '请求内容不合法', details: { fieldErrors: [{ field: 'enterprise.nameSynthetic', message: '名称无效' }] } }, traceId: 'test' } }));
   await page.goto('/#enterprise');
   await page.getByRole('button', { name: '注册账号' }).click();
+  await expect(page.getByRole('heading', { name: '注册', exact: true })).toBeVisible();
   await page.getByLabel('用户名').fill('中文');
   await page.getByLabel('密码', { exact: true }).fill('password-12345');
   await page.getByLabel('企业名称').fill('合成企业');
@@ -88,6 +89,7 @@ test('register sends normalized username and required enterprise facts', async (
   await page.route('**/api/v1/auth/register', route => { sent = route.request().postDataJSON(); return route.fulfill({ status: 201, json: { user: { id: 'a', username: 'acme', role: 'enterprise', enterpriseId: 'e1' } } }); });
   await page.goto('/#enterprise');
   await page.getByRole('button', { name: '注册账号' }).click();
+  await expect(page.getByRole('heading', { name: '注册', exact: true })).toBeVisible();
   await page.getByLabel('用户名').fill(' ACME ');
   await page.getByLabel('密码', { exact: true }).fill('password-12345');
   await page.getByLabel('企业名称').fill('合成企业');
@@ -99,6 +101,10 @@ test('register sends normalized username and required enterprise facts', async (
   await expect(page.getByLabel('用户名')).toHaveValue('acme');
   await expect(page.getByLabel('密码', { exact: true })).toHaveValue('password-12345');
   expect(sent.enterprise.facts.map((f: { key: string }) => f.key)).toEqual(['region', 'industry']);
+  expect(sent.enterprise).toEqual({ nameSynthetic: '合成企业', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, facts: [
+    { key: 'region', value: '440300', unit: 'code', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, source: 'user_input' },
+    { key: 'industry', value: 'C39', unit: 'code', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, source: 'user_input' },
+  ] });
 });
 
 test('reviewer registration explains and preserves optional enterprise binding', async ({ page }) => {
@@ -125,11 +131,12 @@ test('reviewer registration explains and preserves optional enterprise binding',
 
 test('logout clears account data and reviewer navigation follows the next session', async ({ page }) => {
   let login = false;
+  let loginPayload: unknown;
   let logoutCsrf = '';
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: session('first', 'enterprise', 'e1') }));
   await page.route('**/api/v1/enterprises/e1', route => route.fulfill({ json: { id: 'e1', nameSynthetic: '旧账号企业', facts: [], period: { startDate: '2026-01-01', endDate: '2026-12-31' }, factVersion: 'v1' } }));
   await page.route('**/api/v1/auth/logout', route => { logoutCsrf = route.request().headers()['x-csrf-token']; return route.fulfill({ status: 204 }); });
-  await page.route('**/api/v1/auth/login', route => { login = true; return route.fulfill({ json: session('second', 'reviewer', null) }); });
+  await page.route('**/api/v1/auth/login', route => { login = true; loginPayload = route.request().postDataJSON(); return route.fulfill({ json: session('second', 'reviewer', null) }); });
   await page.goto('/#enterprise');
   await expect(page.getByText('已保存合成企业：旧账号企业')).toBeVisible();
   await expect(page.getByRole('button', { name: '政策审核' })).toHaveCount(0);
@@ -141,6 +148,7 @@ test('logout clears account data and reviewer navigation follows the next sessio
   await expect(page.getByRole('button', { name: '政策审核' })).toBeVisible();
   await expect(page.getByText('已保存合成企业：旧账号企业')).toHaveCount(0);
   expect(login).toBe(true);
+  expect(loginPayload).toEqual({ username: 'second', password: 'password-12345' });
   expect(logoutCsrf).toBe('0123456789abcdef');
 });
 

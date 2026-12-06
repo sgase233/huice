@@ -1,6 +1,8 @@
 .login-demo { min-height: 100vh; }
 .login-demo .hd-top { background: var(--cover-base); }
-.login-demo-main { height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: 96px 32px 24px; }
+/* Background photograph: Bingqian Li, Pexels, photo 31517321. */
+.login-demo-main { height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: 96px 32px 24px; background: url('../assets/home/login-office.jpg') center / cover no-repeat; }
+[data-theme="dark"] .login-demo-main { background-image: linear-gradient(rgb(15 12 10 / .65), rgb(15 12 10 / .65)), url('../assets/home/login-office.jpg'); }
 .login-demo-card { position: relative; width: min(820px, 100%); height: min(520px, 100%); overflow: hidden; border-radius: 26px; background: var(--sheet); box-shadow: 0 15px 40px rgb(0 0 0 / .14); }
 .login-demo-form-side { position: absolute; inset: 0 auto 0 0; width: 50%; transition: transform .6s ease-in-out; }
 .is-register .login-demo-form-side { transform: translateX(100%); }
