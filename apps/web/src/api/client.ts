@@ -9,7 +9,7 @@ import type {
 import { factUnits } from '../demo';
 import type { DiscoverySettings, DiscoveryRunList, CandidateList, CandidateDetail, CandidateUpdate } from './discoveryTypes';
 
-const baseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1').replace(/\/$/, '');
+export const baseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1').replace(/\/$/, '');
 let csrfToken: string | null = null;
 let requestGeneration = 0;
 
@@ -156,7 +156,7 @@ function assertShape(value: unknown, kind: string): void {
   }
 }
 
-async function request<T>(path: string, kind: string, init: RequestInit = {}): Promise<ApiResponse<T>> {
+async function requestInner<T>(path: string, kind: string, init: RequestInit = {}): Promise<ApiResponse<T>> {
   const generation = requestGeneration;
   const headers = new Headers(init.headers);
   if (csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes((init.method || 'GET').toUpperCase())) headers.set('X-CSRF-Token', csrfToken);
@@ -192,6 +192,33 @@ async function request<T>(path: string, kind: string, init: RequestInit = {}): P
   if (generation !== requestGeneration) throw new ApiRequestError(0, 'STALE_REQUEST', '请求已被账号切换替代。', null);
   assertShape(data, kind);
   return { data: data as T, etag, traceId };
+}
+
+type WorkbenchRequestObserver = { start: (id: string, group: 'profile-save' | 'operation') => void; finish: (id: string, success: boolean) => void };
+let workbenchChannel: string | null = null;
+let workbenchObserver: WorkbenchRequestObserver | null = null;
+export function setWorkbenchChannel(channel: string | null) { workbenchChannel = channel; }
+export function setWorkbenchObserver(observer: WorkbenchRequestObserver | null) { workbenchObserver = observer; }
+
+async function request<T>(path: string, kind: string, init: RequestInit = {}): Promise<ApiResponse<T>> {
+  const method = init.method || 'GET';
+  const watched = (method === 'POST' && (path === '/assessment-runs' || path === '/enterprises' || path === '/admin/policies/import' || /^\/admin\/policies\/[^/]+\/extract$/.test(path))) ||
+    (method === 'PATCH' && /^\/enterprises\/[^/]+\/facts\/[^/]+$/.test(path));
+  const observer = workbenchObserver;
+  if (!watched || !workbenchChannel || !observer || !globalThis.crypto?.randomUUID) return requestInner<T>(path, kind, init);
+  const operationId = crypto.randomUUID();
+  const headers = new Headers(init.headers);
+  headers.set('X-Workbench-Channel', workbenchChannel);
+  headers.set('X-Operation-Id', operationId);
+  observer.start(operationId, method === 'PATCH' ? 'profile-save' : 'operation');
+  try {
+    const result = await requestInner<T>(path, kind, { ...init, headers });
+    observer.finish(operationId, true);
+    return result;
+  } catch (error) {
+    observer.finish(operationId, false);
+    throw error;
+  }
 }
 
 const json = (value: unknown) => JSON.stringify(value);

@@ -488,3 +488,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .motion-card-slot.is-redacted > div { visibility: hidden; }
 @keyframes motion-card-enter { from { grid-template-rows: 0fr; opacity: 0; } to { grid-template-rows: 1fr; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .motion-card-slot { transition: none; } .motion-card-slot.is-entering { animation: none; } }
+
+.workbench-progress { position: fixed; z-index: 50; right: 1.25rem; bottom: 5.5rem; display: grid; gap: .5rem; width: min(24rem, calc(100vw - 2rem)); }
+.workbench-progress-card { padding: .9rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: .7rem; color: var(--ink); background: var(--surface); box-shadow: 0 6px 22px rgb(0 0 0 / .14); overflow-wrap: anywhere; }
+.workbench-progress-card p { margin: .35rem 0 0; color: var(--muted); font-size: .875rem; }
+.policy-logic-tree { margin: 1.5rem 0; padding-left: 1rem; border-left: 2px solid var(--line); }
+.policy-logic-tree > .panel { margin: .75rem 0; }

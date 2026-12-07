@@ -70,7 +70,8 @@ test('真实模式通过 API 创建画像、分析并按快照版本读取证据
   await expect(page.getByText('测试原文')).toBeVisible();
   await expect(page.getByText('2026-01-01 · 已核实 · 正文 · 第一条')).toBeVisible();
   await expect(page.getByText('未提供 · 不适用')).toBeVisible();
-  await page.getByText('查看资格逻辑结构').click();
+  await expect(page.getByRole('region', { name: '资格逻辑树' })).toBeVisible();
+  await page.locator('.expression-tree details > summary').first().click();
   await expect(page.getByText('且（全部条件）')).toBeVisible();
   await expect(page.getByText('非', { exact: true })).toBeVisible();
   await expect(page.getByText('或（任一条件）')).toBeVisible();
@@ -154,8 +155,7 @@ for (const [state, label] of [['satisfied', '条件初步满足'], ['insufficien
     await page.getByRole('button', { name: '分析所选政策' }).click();
     await expect(page.getByText(label).first()).toBeVisible();
     await page.getByRole('button', { name: '查看详情' }).click();
-    await page.getByText('查看资格逻辑结构').click();
-    await expect(page.getByText('该版本的规则结构未提供或无法识别，请核对政策来源。')).toBeVisible();
+    await expect(page.getByText('规则结构无法识别，请核对政策来源。')).toBeVisible();
     await expect(page.getByText('依据已失效，待复核', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('申报窗口已关闭').first()).toBeVisible();
     await expect(page.getByRole('region', { name: '服务端计算过程' })).toContainText('期初人数');
@@ -606,7 +606,6 @@ test('政策规则结构展示各类型与数值，未知节点不伪造结构',
   });
   await page.goto('/#opportunities');
   await page.getByRole('button', { name: '查看详情' }).click();
-  for (const summary of await page.getByText('查看资格逻辑结构').all()) await summary.click();
   const trees = page.locator('.expression-tree');
   await expect(trees).toHaveCount(8);
   await expect(trees.nth(0)).toContainText('评估期间：从业人数 小于或等于 300 人');
@@ -615,9 +614,9 @@ test('政策规则结构展示各类型与数值，未知节点不伪造结构',
   await expect(trees.nth(3)).toContainText('成立日期 大于或等于 2020-01-01');
   await expect(trees.nth(4)).toContainText('排除行业代码 C16、H61');
   await expect(trees.nth(5)).toContainText('人工核查：需人工确认');
-  await expect(trees.nth(6)).toContainText('规则结构未提供或无法识别');
+  await expect(trees.nth(6)).toContainText('规则结构无法识别');
   await expect(trees.nth(6).locator('li')).toHaveCount(0);
-  await expect(trees.nth(7)).toContainText('规则结构未提供或无法识别');
+  await expect(trees.nth(7)).toContainText('规则结构无法识别');
   await expect(trees.nth(7).locator('li')).toHaveCount(0);
 });
 
@@ -640,8 +639,9 @@ for (const theme of ['light', 'dark']) test(`窄屏下深层资格规则可阅�
   for (let i = 0; i < 80 && !(await summary.evaluate(el => el === document.activeElement)); i++) await page.keyboard.press('Tab');
   await expect(summary).toBeFocused();
   expect(await summary.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none');
-  await page.keyboard.press('Enter');
-  await expect(page.locator('.expression-tree')).toContainText('请核对企业提交的证明材料');
+  await expect(page.locator('.expression-tree')).toHaveAttribute('open', '');
+  for (const branch of await page.locator('.expression-tree details').all()) await branch.locator(':scope > summary').click();
+  await expect(page.getByText('请核对企业提交的证明材料')).toBeVisible();
   const leaf = page.locator('.expression-tree li').last();
   expect((await leaf.boundingBox())?.width).toBeGreaterThanOrEqual(80);
   await page.locator('.expression-tree').screenshot({ path: `test-results/deep-tree-${theme}.png` });
@@ -662,8 +662,8 @@ for (const theme of ['light', 'dark']) test(`窄屏下嵌套分支保留规则�
   });
   await page.goto('/#opportunities');
   await page.getByRole('button', { name: '查看详情' }).click();
-  await page.getByText('查看资格逻辑结构').click();
   const tree = page.locator('.expression-tree');
+  for (const branch of await tree.locator('details').all()) await branch.locator(':scope > summary').click();
   await expect(tree.locator('li')).toHaveCount(11);
   expect((await tree.locator('.expression-path').allTextContents()).map(text => text.trim())).toEqual(['1', '1.1', '1.2', '1.2.1', '1.2.2', '1.2.2.1', '1.2.2.2', '1.2.2.2.1', '1.2.2.2.2', '1.2.3', '1.3']);
   await expect(tree.getByText('第四层条件二', { exact: false })).toBeVisible();

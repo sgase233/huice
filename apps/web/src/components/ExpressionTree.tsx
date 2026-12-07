@@ -18,11 +18,13 @@ function leafText(expression: Exclude<Expression, { op: 'and' | 'or' | 'not' }>)
   return `${period}：${field} ${comparisons[expression.comparator]} ${value} ${unit}`;
 }
 
-function Node({ expression, path }: { expression: Expression; path: string }) {
+function Node({ expression, path, depth }: { expression: Expression; path: string; depth: number }) {
   const children = expression.op === 'and' || expression.op === 'or' ? expression.children : expression.op === 'not' ? [expression.child] : [];
-  return <li><span className="expression-path">{path} </span><strong>{labels[expression.op]}</strong>{expression.op === 'and' || expression.op === 'or' || expression.op === 'not' ? <ul>{children.map((child, index) => <Node key={index} expression={child} path={`${path}.${index + 1}`} />)}</ul> : <span>：{leafText(expression)}</span>}</li>;
+  const title = <><span className="expression-path">{path} </span><strong>{labels[expression.op]}</strong></>;
+  const nested = <ul>{children.map((child, index) => <Node key={index} expression={child} path={`${path}.${index + 1}`} depth={depth + 1} />)}</ul>;
+  return <li>{children.length ? depth > 1 ? <details><summary>{title}</summary>{nested}</details> : <>{title}{nested}</> : <>{title}<span>：{leafText(expression as Exclude<Expression, { op: 'and' | 'or' | 'not' }>)}</span></>}</li>;
 }
 
-export default function ExpressionTree({ expression }: { expression: unknown }) {
-  return <details className="expression-tree"><summary>查看资格逻辑结构</summary>{validExpression(expression) ? <><p>以下为该条款的规则结构；节点判断结果暂未提供。</p><p>编号表示节点层级。</p><ul><Node expression={expression} path="1" /></ul></> : <p>该版本的规则结构未提供或无法识别，请核对政策来源。</p>}</details>;
+export default function ExpressionTree({ expression, defaultOpen = false }: { expression: unknown; defaultOpen?: boolean }) {
+  return <details className="expression-tree" open={defaultOpen || undefined}><summary>查看资格逻辑结构</summary>{validExpression(expression) ? <><p>以下为该条款的规则结构；节点判断结果暂未提供。</p><p>编号表示节点层级。</p><ul><Node expression={expression} path="1" depth={0} /></ul></> : <p>规则结构无法识别，请核对政策来源。</p>}</details>;
 }
