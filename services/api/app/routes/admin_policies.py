@@ -43,6 +43,7 @@ from ..schemas import (
     PolicyDetail,
     PolicyDraft,
     PolicyDraftList,
+    PolicyOutcome,
     PolicyImportMetadata,
     PublishPolicyInput,
     SaveCriteriaInput,
@@ -370,6 +371,7 @@ def save_criteria(
         for item in body.criteria
     ]
     records, findings = _collect_validation(draft, drafts)
+    outcomes = _validate_outcomes(draft, body.outcomes, ids)
 
     saved = repository.save_criteria(
         policy_id=policyId,
@@ -377,13 +379,17 @@ def save_criteria(
         expected_revision=expected_revision,
         criteria=records,
         findings=findings,
+        outcomes=outcomes,
         status="pending_review",
         trace_id=trace_id_of(request),
         started_at=started_at,
     )
     response.headers["ETag"] = f'"{saved.revision}"'
     return SaveCriteriaResult(
-        draft=saved, criteria=saved.criteria, validation_findings=saved.validation_findings
+        draft=saved,
+        criteria=saved.criteria,
+        outcomes=saved.outcomes,
+        validation_findings=saved.validation_findings,
     )
 
 
@@ -411,6 +417,25 @@ def publish_policy(
             "POLICY_ALREADY_PUBLISHED",
             "该版本已发布，不能重复发布；如需修改请导入新版本。",
             {"currentVersion": str(draft.revision)},
+        )
+
+    outcome_ids = {item.id for item in draft.criteria}
+    bad_outcomes = [
+        item.outcome_id
+        for item in draft.outcomes
+        if item.validation_status != "passed"
+        or item.review_finding != "none"
+        or any(
+            ref not in outcome_ids
+            for ref in [*item.when.all, *item.when.any, *item.when.none]
+        )
+    ]
+    if bad_outcomes:
+        raise ApiProblem(
+            422,
+            "OUTCOMES_NOT_VALIDATED",
+            "存在引用失效或未审核通过的待遇出口，请修正后重新保存再发布。",
+            {"outcomeIds": [str(item) for item in bad_outcomes]},
         )
 
     # 发布前重算引用校验：不能信任草稿里存着的 status，更不能信任前端传入的结论。
@@ -618,6 +643,63 @@ def _domain_span(span: Any) -> SourceSpanCheck:
         quote=span.quote,
         text_hash=span.text_hash,
     )
+
+
+def _validate_outcomes(
+    draft: PolicyDraft,
+    outcomes,
+    criterion_ids: list[UUID],
+) -> list[dict[str, Any]] | None:
+    """校验待遇出口的引用与来源；``None`` 表示本次不修改待遇。"""
+
+    if outcomes is None:
+        return None
+    criterion_set = set(criterion_ids)
+    source_ids = {item.id for item in draft.sources}
+    seen: set[UUID] = set()
+    payload: list[dict[str, Any]] = []
+    for index, item in enumerate(outcomes):
+        if item.outcome_id in seen:
+            raise ApiProblem(
+                422,
+                "DUPLICATE_OUTCOME_ID",
+                "同一政策版本内待遇 ID 不能重复。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].outcomeId", "message": "重复的待遇 ID"}]},
+            )
+        seen.add(item.outcome_id)
+        refs = [*item.when.all, *item.when.any, *item.when.none]
+        if not refs:
+            raise ApiProblem(
+                422,
+                "OUTCOME_WITHOUT_CONDITIONS",
+                "待遇出口至少要引用一个条款。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].when", "message": "没有引用条款"}]},
+            )
+        missing = [ref for ref in refs if ref not in criterion_set]
+        if missing:
+            raise ApiProblem(
+                422,
+                "OUTCOME_CRITERION_NOT_FOUND",
+                "待遇出口引用了不属于该版本的条款。",
+                {"criterionIds": [str(ref) for ref in missing]},
+            )
+        bad_sources = [
+            span.source_id for span in item.source_spans if span.source_id not in source_ids
+        ]
+        if bad_sources:
+            raise ApiProblem(
+                422,
+                "OUTCOME_SOURCE_NOT_FOUND",
+                "待遇出口的来源不属于该政策版本。",
+                {"sourceIds": [str(source) for source in bad_sources]},
+            )
+        payload.append(
+            PolicyOutcome(
+                **item.model_dump(),
+                validation_status="passed",
+            ).model_dump(by_alias=True, mode="json")
+        )
+    return payload
 
 
 def _collect_validation(

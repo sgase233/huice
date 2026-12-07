@@ -119,6 +119,31 @@ class Criterion(WireModel):
     validation_status: ValidationStatus
 
 
+OutcomeType = Literal["tax_benefit", "funding", "other"]
+
+
+class OutcomeWhen(WireModel):
+    """待遇出口的条件组合；引用同一政策版本的 criterionId。"""
+
+    all: list[UUID]
+    any: list[UUID]
+    none: list[UUID]
+
+
+class OutcomeDraft(WireModel):
+    outcome_id: UUID
+    title: NonEmptyStr
+    description: NonEmptyStr
+    outcome_type: OutcomeType
+    when: OutcomeWhen
+    source_spans: list[SourceSpan] = Field(min_length=1)
+    review_finding: ReviewFinding
+
+
+class PolicyOutcome(OutcomeDraft):
+    validation_status: ValidationStatus
+
+
 class ValidationFinding(WireModel):
     criterion_id: UUID | None
     code: str
@@ -145,6 +170,9 @@ class PolicyDraft(WireModel):
     revision: UUID
     sources: list[SourceDocument]
     criteria: list[Criterion]
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     validation_findings: list[ValidationFinding]
     #: 旁表没有记录时省略该字段；有记录才带上（见 DateProvenance）。
     date_provenance: DateProvenance | None = Field(
@@ -198,11 +226,16 @@ class ExtractionResult(WireModel):
 class SaveCriteriaInput(WireModel):
     version: NonEmptyStr
     criteria: list[CriterionDraft] = Field(min_length=1)
+    #: 缺省（null）表示「本次不修改待遇」；显式空数组表示清空。
+    outcomes: list[OutcomeDraft] | None = None
 
 
 class SaveCriteriaResult(WireModel):
     draft: PolicyDraft
     criteria: list[Criterion]
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     validation_findings: list[ValidationFinding]
 
 
@@ -243,6 +276,9 @@ class PolicyDetail(WireModel):
     official_entry_url: str
     sources: list[SourceDocument] = Field(min_length=1)
     criteria: list[Criterion] = Field(min_length=1)
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     preparation_template: PreparationTemplate
     date_provenance: DateProvenance | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -538,6 +574,26 @@ class Preparation(WireModel):
     items: list[PreparationItem]
 
 
+OutcomeStatus = Literal["matched", "not_matched", "insufficient_evidence", "conflict"]
+
+
+class OutcomeConditionResult(WireModel):
+    criterion_id: UUID
+    result: AssessmentResult
+
+
+class OutcomeAssessment(WireModel):
+    outcome_id: UUID
+    title: NonEmptyStr
+    description: NonEmptyStr
+    outcome_type: OutcomeType
+    status: OutcomeStatus
+    conditions: list[OutcomeConditionResult]
+    fact_refs: list[FactRef]
+    missing: list[FactRef]
+    evidence_refs: list[EvidenceRef]
+
+
 class PolicyAssessment(WireModel):
     policy_id: UUID
     result: AssessmentResult
@@ -548,6 +604,12 @@ class PolicyAssessment(WireModel):
     next_question: NextQuestion | None
     valid_until: AwareDatetime | None
     preparation: Preparation
+    outcomes: list[OutcomeAssessment] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    benefit_summary: NonEmptyStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     explanation: NonEmptyStr
     explanation_mode: Literal["deepseek", "saved", "fixture"]
     warnings: list[str]

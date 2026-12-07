@@ -214,6 +214,38 @@ def test_an_idempotent_replay_does_not_emit_an_extraction_stage(
     assert replayed_events == []
 
 
+def test_save_and_publish_carry_policy_outcomes(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "研发加计扣除",
+        "description": "符合条件的研发支出可按规定加计扣除",
+        "outcomeType": "tax_benefit",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": criterion["sourceSpans"],
+        "reviewFinding": "none",
+    }
+
+    saved = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert [item["outcomeId"] for item in body["outcomes"]] == [outcome["outcomeId"]]
+    assert body["outcomes"][0]["validationStatus"] == "passed"
+
+    published = client.post(
+        f"/api/v1/admin/policies/{draft.id}/publish",
+        headers=headers(auth, body["draft"]["revision"]),
+        json={"version": draft.version, "reviewConfirmed": True},
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["outcomes"][0]["title"] == "研发加计扣除"
+
+
 def test_extract_records_the_extraction_step_for_the_trace(client, auth, repository):
     draft = seed_draft(repository)
     body = client.post(

@@ -39,6 +39,7 @@ MIGRATION_IDS = (
     "018_assistant_session",
     "019_assistant_file_pages",
     "020_assistant_session_version",
+    "021_policy_outcomes",
 )
 
 #: 含空格与 ``$``：若脚本用 ``$(...)`` 直接拼命令行，这个值会被拆成多个参数或被展开。

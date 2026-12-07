@@ -34,6 +34,8 @@ from ..schemas import (
     EvidenceRef,
     FactRef,
     NextQuestion,
+    OutcomeAssessment,
+    OutcomeConditionResult,
     Period,
     PolicyAssessment,
     Preparation,
@@ -461,6 +463,11 @@ def _policy_assessment(
         snapshot=snapshot, period=period, known_refs=known_refs
     )
 
+    outcome_items = [
+        _outcome_assessment(snapshot, outcome, evaluation)
+        for outcome in snapshot.outcomes
+    ]
+    benefit_summary = _benefit_summary(outcome_items, closed=snapshot.closed)
     assessment = PolicyAssessment(
         policy_id=snapshot.id,
         result=evaluation.result,
@@ -477,6 +484,8 @@ def _policy_assessment(
             deadline=snapshot.window_closes_at,
             items=items,
         ),
+        outcomes=outcome_items,
+        benefit_summary=benefit_summary,
         explanation=explanation.text,
         explanation_mode=explanation.mode,
         # 「待补齐」只在真的一条材料都没有时说；有清单还挂这句话会让人以为清单是空的
@@ -609,6 +618,86 @@ def _criterion_result(
         evidence_refs=evidence,
         calculation=_calculation(criterion.calculation),
     )
+
+
+def _outcome_assessment(
+    snapshot: PolicySnapshot, outcome, evaluation: rules.PolicyEvaluation
+) -> OutcomeAssessment:
+    """把一条已审核待遇出口按本次条款结果求值，并带上可追溯依据。"""
+
+    outcome_eval = rules.evaluate_outcome(
+        outcome_id=outcome.outcome_id,
+        when=outcome.when.model_dump(),
+        criterion_results=evaluation.criteria,
+    )
+    by_id = {item.criterion_id: item for item in evaluation.criteria}
+    conditions: list[OutcomeConditionResult] = []
+    fact_refs: list[FactRef] = []
+    missing: list[FactRef] = []
+    for criterion_id in outcome_eval.criterion_ids:
+        item = by_id.get(criterion_id)
+        if item is None:
+            continue
+        conditions.append(
+            OutcomeConditionResult(criterion_id=criterion_id, result=item.result)
+        )
+        for ref in item.fact_refs:
+            wire = FactRef(key=ref[0], period=_period(ref))
+            if wire not in fact_refs:
+                fact_refs.append(wire)
+        for ref in item.missing:
+            wire = FactRef(key=ref[0], period=_period(ref))
+            if wire not in missing:
+                missing.append(wire)
+    evidence = [
+        EvidenceRef(
+            policy_id=snapshot.id,
+            source_id=span.source_id,
+            source_url=span.source_url,
+            source_version=span.source_version,
+            page=span.page,
+            section=span.section,
+            quote=span.quote,
+            text_hash=span.text_hash,
+        )
+        for span in outcome.source_spans
+    ]
+    return OutcomeAssessment(
+        outcome_id=outcome.outcome_id,
+        title=outcome.title,
+        description=outcome.description,
+        outcome_type=outcome.outcome_type,
+        status=outcome_eval.status,
+        conditions=conditions,
+        fact_refs=fact_refs,
+        missing=missing,
+        evidence_refs=evidence,
+    )
+
+
+def _benefit_summary(
+    outcomes: Sequence[OutcomeAssessment], *, closed: bool
+) -> str | None:
+    """确定性收益总结：只陈述已审核待遇与本次已满足/缺失的条件。"""
+
+    if not outcomes:
+        return None
+    parts: list[str] = []
+    for item in outcomes:
+        if item.status == "matched":
+            parts.append(
+                f"依据政策原文，企业的相关条件已初步满足，可按规定申请「{item.title}」；"
+                "是否享受以申报审核结果为准。"
+            )
+        elif item.status == "not_matched":
+            parts.append(f"「{item.title}」：部分条件未满足，暂不能申请。")
+        elif item.status == "insufficient_evidence":
+            parts.append(f"「{item.title}」：所需条件信息还不完整，补齐后可重新判断。")
+        else:
+            parts.append(f"「{item.title}」：相关条款需人工复核。")
+    if closed:
+        parts.append("该政策当前已关闭，以上待遇仅供历史核对。")
+    return "".join(parts)
 
 
 def _calculation(payload: dict | None) -> Calculation | None:

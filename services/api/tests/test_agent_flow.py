@@ -395,6 +395,41 @@ def test_read_run_errors(client, run_id, status):
     assert response.status_code == status
 
 
+def test_policy_outcomes_are_evaluated_and_summarised(client, repository):
+    from uuid import uuid4
+
+    from app.schemas import PolicyOutcome
+
+    policy = published_draft(expressions=[INCOME_GATE])
+    criterion = policy.criteria[0]
+    span = criterion.source_spans[0]
+    outcome = PolicyOutcome.model_validate(
+        {
+            "outcomeId": str(uuid4()),
+            "title": "所得税优惠",
+            "description": "符合条件的企业可按规定享受优惠",
+            "outcomeType": "tax_benefit",
+            "when": {"all": [str(criterion.id)], "any": [], "none": []},
+            "sourceSpans": [span.model_dump(by_alias=True)],
+            "reviewFinding": "none",
+            "validationStatus": "passed",
+        }
+    )
+    policy = policy.model_copy(update={"outcomes": [outcome]})
+    repository.drafts.append(policy)
+    enterprise = create_enterprise(client, income="5000000.00")
+
+    run = create_run(client, enterprise["id"], [str(policy.id)])
+
+    assessment = run["assessments"][0]
+    [result] = assessment["outcomes"]
+    assert result["outcomeId"] == str(outcome.outcome_id)
+    assert result["status"] == "matched"
+    assert result["conditions"][0]["criterionId"] == str(criterion.id)
+    assert result["evidenceRefs"][0]["quote"] == span.quote
+    assert "所得税优惠" in assessment["benefitSummary"]
+
+
 def test_a_failed_status_write_does_not_mask_the_original_error():
     """连接在评估期间断了：fail() 落不进库，客户端仍要看到原始错误，不是新抛的 500。"""
 

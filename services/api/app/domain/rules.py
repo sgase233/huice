@@ -1245,6 +1245,94 @@ class PolicyEvaluation:
     dependencies: list[tuple[str, date, date]]
 
 
+@dataclass(frozen=True, slots=True)
+class OutcomeEvaluation:
+    outcome_id: Any
+    status: str
+    reason: str
+    criterion_ids: tuple[Any, ...]
+
+
+def _group_status(results: Sequence[str], mode: str) -> str:
+    """all / any / none 三种条件组合的四态真值（强 Kleene 口径）。"""
+
+    if mode == "all":
+        if CONFLICT in results:
+            return CONFLICT
+        if NOT_SATISFIED in results:
+            return NOT_SATISFIED
+        if INSUFFICIENT in results:
+            return INSUFFICIENT
+        return SATISFIED
+    if mode == "any":
+        if SATISFIED in results:
+            return SATISFIED
+        if CONFLICT in results:
+            return CONFLICT
+        if INSUFFICIENT in results:
+            return INSUFFICIENT
+        return NOT_SATISFIED
+    # none：所有引用条件都不能成立
+    if CONFLICT in results:
+        return CONFLICT
+    if SATISFIED in results:
+        return NOT_SATISFIED
+    if INSUFFICIENT in results:
+        return INSUFFICIENT
+    return SATISFIED
+
+
+#: 出口结果 → 对外状态（与 issue #99 的 matched/not_matched/... 对齐）。
+_OUTCOME_STATUS = {
+    SATISFIED: "matched",
+    NOT_SATISFIED: "not_matched",
+    INSUFFICIENT: "insufficient_evidence",
+    CONFLICT: "conflict",
+}
+
+
+def evaluate_outcome(
+    *,
+    outcome_id: Any,
+    when: Mapping[str, Sequence[Any]],
+    criterion_results: Sequence[CriterionEvaluation],
+) -> OutcomeEvaluation:
+    """按出口自己的条件组合求值，不改变政策整体四态。"""
+
+    by_id = {item.criterion_id: item.result for item in criterion_results}
+    referenced: list[Any] = []
+    group_results: list[str] = []
+    for mode in ("all", "any", "none"):
+        ids = list(when.get(mode) or [])
+        referenced.extend(ids)
+        results = [by_id.get(item, INSUFFICIENT) for item in ids]
+        if results:
+            group_results.append(_group_status(results, mode))
+    if not group_results:
+        status = "insufficient_evidence"
+        reason = "该待遇没有绑定可核对的条款。"
+    else:
+        if CONFLICT in group_results:
+            result = CONFLICT
+            reason = "待遇对应的条款存在冲突或引用失效，需人工复核。"
+        elif NOT_SATISFIED in group_results:
+            result = NOT_SATISFIED
+            reason = "部分待遇条件未满足。"
+        elif INSUFFICIENT in group_results:
+            result = INSUFFICIENT
+            reason = "待遇条件所需的信息还不完整。"
+        else:
+            result = SATISFIED
+            reason = "待遇对应的条件已初步满足，是否享受以申报审核结果为准。"
+        status = _OUTCOME_STATUS[result]
+    return OutcomeEvaluation(
+        outcome_id=outcome_id,
+        status=status,
+        reason=reason,
+        criterion_ids=tuple(dict.fromkeys(referenced)),
+    )
+
+
 def evaluate_policy(
     *,
     policy_id: Any,
