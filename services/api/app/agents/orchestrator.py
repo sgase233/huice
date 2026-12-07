@@ -14,8 +14,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Sequence
 from uuid import UUID, uuid4
 
@@ -197,6 +198,7 @@ def assess(
                         period=period,
                         known_refs=known_refs,
                         now=created_at,
+                        facts=facts,
                     )
                 except Exception:
                     if workbench is not None:
@@ -427,6 +429,7 @@ def _policy_assessment(
     period: tuple[date, date],
     known_refs: set[tuple[str, date, date]],
     now: datetime,
+    facts: rules.FactTable | None = None,
 ) -> tuple[PolicyAssessment, LlmResult | None, Explanation | None]:
     """返回契约里的单政策判断、解释阶段的模型用量（未调模型为 ``None``），
     以及调用失败时的解释结果（成功或未调模型为 ``None``）。"""
@@ -464,10 +467,31 @@ def _policy_assessment(
     )
 
     outcome_items = [
-        _outcome_assessment(snapshot, outcome, evaluation)
+        _outcome_assessment(
+            snapshot, outcome, evaluation, facts=facts, period=period
+        )
         for outcome in snapshot.outcomes
     ]
-    benefit_summary = _benefit_summary(outcome_items, closed=snapshot.closed)
+    # 互斥组：同一组里多个出口同时满足时，不能都展示成可申请，统一转人工核对。
+    mutex_groups: dict[str, list[int]] = {}
+    for index, outcome in enumerate(snapshot.outcomes):
+        if outcome.relationship == "exclusive" and outcome_items[index].status == "matched":
+            mutex_groups.setdefault(outcome.mutex_group or "", []).append(index)
+    for indices in mutex_groups.values():
+        if len(indices) > 1:
+            for index in indices:
+                outcome_items[index] = outcome_items[index].model_copy(
+                    update={
+                        "status": "conflict",
+                        "note": "同一互斥组有多个待遇同时满足，请按申报口径人工核对。",
+                    }
+                )
+    benefit_summary = _polish_benefit_summary(
+        llm,
+        _benefit_summary(outcome_items, closed=snapshot.closed),
+        policy_id=snapshot.id,
+        version=snapshot.version,
+    )
     assessment = PolicyAssessment(
         policy_id=snapshot.id,
         result=evaluation.result,
@@ -621,9 +645,14 @@ def _criterion_result(
 
 
 def _outcome_assessment(
-    snapshot: PolicySnapshot, outcome, evaluation: rules.PolicyEvaluation
+    snapshot: PolicySnapshot,
+    outcome,
+    evaluation: rules.PolicyEvaluation,
+    *,
+    facts: rules.FactTable | None = None,
+    period: tuple[date, date] | None = None,
 ) -> OutcomeAssessment:
-    """把一条已审核待遇出口按本次条款结果求值，并带上可追溯依据。"""
+    """把一条已审核待遇出口按本次条款结果求值，并带上可追溯依据与可选测算。"""
 
     outcome_eval = rules.evaluate_outcome(
         outcome_id=outcome.outcome_id,
@@ -662,16 +691,37 @@ def _outcome_assessment(
         )
         for span in outcome.source_spans
     ]
+    estimated_amount = None
+    estimate_note = None
+    if outcome.benefit_ratio is not None and outcome.benefit_base is not None:
+        estimate_note = "缺少基数事实或事实无效，暂无法测算。"
+        if facts is not None and period is not None:
+            fact = facts.get(outcome.benefit_base, period[0], period[1])
+            if fact is not None and fact.known and isinstance(fact.value, Decimal):
+                try:
+                    amount = fact.value * Decimal(str(outcome.benefit_ratio))
+                    if outcome.benefit_cap is not None:
+                        amount = min(amount, Decimal(str(outcome.benefit_cap)))
+                    estimated_amount = format(amount.quantize(Decimal("0.01")), "f")
+                    estimate_note = "按政策比例与本次企业事实测算，仅供参考，不代表实际到账。"
+                except (InvalidOperation, ValueError):
+                    estimate_note = "测算参数不合法，暂无法测算。"
+    elif outcome.benefit_amount is not None:
+        estimated_amount = str(outcome.benefit_amount)
+        estimate_note = "政策写明的标准金额或上限，不是企业实际可得金额。"
     return OutcomeAssessment(
         outcome_id=outcome.outcome_id,
         title=outcome.title,
         description=outcome.description,
         outcome_type=outcome.outcome_type,
         status=outcome_eval.status,
+        relationship=outcome.relationship,
         conditions=conditions,
         fact_refs=fact_refs,
         missing=missing,
         evidence_refs=evidence,
+        estimated_amount=estimated_amount,
+        estimate_note=estimate_note,
     )
 
 
@@ -685,19 +735,79 @@ def _benefit_summary(
     parts: list[str] = []
     for item in outcomes:
         if item.status == "matched":
-            parts.append(
-                f"依据政策原文，企业的相关条件已初步满足，可按规定申请「{item.title}」；"
+            relationship = {
+                "stackable": "（政策说明可叠加）",
+                "exclusive": "（互斥待遇，需按申报口径择一）",
+            }.get(item.relationship, "")
+            text = (
+                f"依据政策原文，企业的相关条件已初步满足，可按规定申请「{item.title}」{relationship}；"
                 "是否享受以申报审核结果为准。"
             )
+            if item.estimated_amount is not None:
+                text += (
+                    f"按本次企业事实测算约 {item.estimated_amount} 元，"
+                    f"{item.estimate_note or '仅供参考，不代表实际到账。'}"
+                )
+            parts.append(text)
         elif item.status == "not_matched":
             parts.append(f"「{item.title}」：部分条件未满足，暂不能申请。")
         elif item.status == "insufficient_evidence":
             parts.append(f"「{item.title}」：所需条件信息还不完整，补齐后可重新判断。")
         else:
-            parts.append(f"「{item.title}」：相关条款需人工复核。")
+            parts.append(f"「{item.title}」：{item.note or '相关条款需人工复核。'}")
     if closed:
         parts.append("该政策当前已关闭，以上待遇仅供历史核对。")
     return "".join(parts)
+
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _polish_benefit_summary(
+    llm,
+    summary: str | None,
+    *,
+    policy_id: UUID,
+    version: str,
+) -> str | None:
+    """可选模型润色：只允许改写措辞，数字必须来自确定性摘要，否则回退。"""
+
+    if summary is None or llm is None or getattr(llm, "mode", "fixture") != "deepseek":
+        return summary
+    try:
+        result = llm.complete(
+            system=(
+                "你是企业政策核对助手。请把给定的待遇总结改写得更通顺，"
+                "只能使用原文中的事实与数字，不得新增金额、待遇或承诺，"
+                "结尾必须保留「以申报审核结果为准」。只输出改写后的中文。"
+            ),
+            user=summary,
+            max_tokens=260,
+        )
+    except Exception:  # noqa: BLE001 - 模型失败回退确定性摘要
+        _log_model_call(
+            purpose="benefit_summary",
+            usage=None,
+            usage_unknown=True,
+            policy_id=policy_id,
+            version=version,
+        )
+        return summary
+    _log_model_call(
+        purpose="benefit_summary",
+        usage=result,
+        policy_id=policy_id,
+        version=version,
+    )
+    text = (getattr(result, "text", "") or "").strip()
+    if not text or len(text) > 600:
+        return summary
+    if "以申报审核结果为准" not in text:
+        return summary
+    allowed = set(_NUMBER.findall(summary))
+    if any(number not in allowed for number in _NUMBER.findall(text)):
+        return summary
+    return text
 
 
 def _calculation(payload: dict | None) -> Calculation | None:

@@ -693,6 +693,20 @@ def _validate_outcomes(
                 "待遇出口的来源不属于该政策版本。",
                 {"sourceIds": [str(source) for source in bad_sources]},
             )
+        if item.relationship == "exclusive" and not item.mutex_group:
+            raise ApiProblem(
+                422,
+                "OUTCOME_MUTEX_GROUP_REQUIRED",
+                "互斥待遇必须标注互斥组。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].mutexGroup", "message": "缺少互斥组"}]},
+            )
+        if item.benefit_ratio is not None and item.benefit_base is None:
+            raise ApiProblem(
+                422,
+                "OUTCOME_RATIO_BASE_REQUIRED",
+                "按比例测算的待遇必须指定基数事实。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].benefitBase", "message": "缺少基数事实"}]},
+            )
         payload.append(
             PolicyOutcome(
                 **item.model_dump(),

@@ -2715,6 +2715,32 @@ components:
         expression: *id043
         sourceSpans: *id049
         reviewFinding: *id050
+        relationship:
+          $ref: '#/components/schemas/OutcomeRelationship'
+        mutexGroup:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitAmount:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitRatio:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitBase:
+          anyOf:
+          - $ref: '#/components/schemas/FactKey'
+          - type: 'null'
+        benefitCap:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitNote:
+          anyOf:
+          - type: string
+          - type: 'null'
         validationStatus:
           type: string
           enum:
@@ -2735,6 +2761,12 @@ components:
       - tax_benefit
       - funding
       - other
+    OutcomeRelationship:
+      type: string
+      enum:
+      - unspecified
+      - exclusive
+      - stackable
     OutcomeWhen:
       type: object
       additionalProperties: false
@@ -2776,6 +2808,32 @@ components:
           $ref: '#/components/schemas/OutcomeWhen'
         sourceSpans: *id049
         reviewFinding: *id050
+        relationship:
+          $ref: '#/components/schemas/OutcomeRelationship'
+        mutexGroup:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitAmount:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitRatio:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitBase:
+          anyOf:
+          - $ref: '#/components/schemas/FactKey'
+          - type: 'null'
+        benefitCap:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitNote:
+          anyOf:
+          - type: string
+          - type: 'null'
     PolicyOutcome:
       type: object
       additionalProperties: false
@@ -2800,6 +2858,32 @@ components:
           $ref: '#/components/schemas/OutcomeWhen'
         sourceSpans: *id049
         reviewFinding: *id050
+        relationship:
+          $ref: '#/components/schemas/OutcomeRelationship'
+        mutexGroup:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitAmount:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitRatio:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitBase:
+          anyOf:
+          - $ref: '#/components/schemas/FactKey'
+          - type: 'null'
+        benefitCap:
+          anyOf:
+          - type: string
+          - type: 'null'
+        benefitNote:
+          anyOf:
+          - type: string
+          - type: 'null'
         validationStatus:
           type: string
           enum:
@@ -2846,6 +2930,12 @@ components:
           $ref: '#/components/schemas/OutcomeType'
         status:
           $ref: '#/components/schemas/OutcomeStatus'
+        relationship:
+          $ref: '#/components/schemas/OutcomeRelationship'
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
         conditions:
           type: array
           items:
@@ -2862,6 +2952,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EvidenceRef'
+        estimatedAmount:
+          anyOf:
+          - type: string
+          - type: 'null'
+        estimateNote:
+          anyOf:
+          - type: string
+          - type: 'null'
     ValidationFinding:
       type: object
       additionalProperties: false

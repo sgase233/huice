@@ -130,6 +130,9 @@ class OutcomeWhen(WireModel):
     none: list[UUID]
 
 
+OutcomeRelationship = Literal["unspecified", "exclusive", "stackable"]
+
+
 class OutcomeDraft(WireModel):
     outcome_id: UUID
     title: NonEmptyStr
@@ -138,6 +141,15 @@ class OutcomeDraft(WireModel):
     when: OutcomeWhen
     source_spans: list[SourceSpan] = Field(min_length=1)
     review_finding: ReviewFinding
+    relationship: OutcomeRelationship = "unspecified"
+    mutex_group: NonEmptyStr | None = None
+    #: 政策原文写明的标准金额/上限（人民币十进制字符串）；不是企业实际可得金额。
+    benefit_amount: NonEmptyStr | None = None
+    #: 比例（0–1），按 benefit_base 事实测算；仅用于展示，不承诺到账。
+    benefit_ratio: NonEmptyStr | None = None
+    benefit_base: NonEmptyStr | None = None
+    benefit_cap: NonEmptyStr | None = None
+    benefit_note: NonEmptyStr | None = None
 
 
 class PolicyOutcome(OutcomeDraft):
@@ -588,10 +600,14 @@ class OutcomeAssessment(WireModel):
     description: NonEmptyStr
     outcome_type: OutcomeType
     status: OutcomeStatus
+    relationship: OutcomeRelationship = "unspecified"
+    note: NonEmptyStr | None = None
     conditions: list[OutcomeConditionResult]
     fact_refs: list[FactRef]
     missing: list[FactRef]
     evidence_refs: list[EvidenceRef]
+    estimated_amount: NonEmptyStr | None = None
+    estimate_note: NonEmptyStr | None = None
 
 
 class PolicyAssessment(WireModel):

@@ -413,6 +413,10 @@ def test_policy_outcomes_are_evaluated_and_summarised(client, repository):
             "sourceSpans": [span.model_dump(by_alias=True)],
             "reviewFinding": "none",
             "validationStatus": "passed",
+            "relationship": "stackable",
+            "benefitRatio": "0.1",
+            "benefitBase": "taxableIncome",
+            "benefitCap": "400000.00",
         }
     )
     policy = policy.model_copy(update={"outcomes": [outcome]})
@@ -427,7 +431,9 @@ def test_policy_outcomes_are_evaluated_and_summarised(client, repository):
     assert result["status"] == "matched"
     assert result["conditions"][0]["criterionId"] == str(criterion.id)
     assert result["evidenceRefs"][0]["quote"] == span.quote
-    assert "所得税优惠" in assessment["benefitSummary"]
+    assert result["estimatedAmount"] == "400000.00"
+    assert "可叠加" in assessment["benefitSummary"]
+    assert "400000.00" in assessment["benefitSummary"]
 
 
 def test_a_failed_status_write_does_not_mask_the_original_error():
@@ -481,3 +487,40 @@ def test_a_failed_status_write_does_not_mask_the_original_error():
     with pytest.raises(ApiProblem) as caught:
         assess(request=request, context=context, repository=Repository(), llm=None)
     assert caught.value.code == "POLICY_NOT_PUBLISHED"
+
+
+def test_mutually_exclusive_outcomes_both_turn_into_conflict(client, repository):
+    from uuid import uuid4
+
+    from app.schemas import PolicyOutcome
+
+    policy = published_draft(expressions=[INCOME_GATE])
+    criterion = policy.criteria[0]
+    span = criterion.source_spans[0]
+    outcomes = [
+        PolicyOutcome.model_validate(
+            {
+                "outcomeId": str(uuid4()),
+                "title": title,
+                "description": "互斥待遇",
+                "outcomeType": "funding",
+                "when": {"all": [str(criterion.id)], "any": [], "none": []},
+                "sourceSpans": [span.model_dump(by_alias=True)],
+                "reviewFinding": "none",
+                "validationStatus": "passed",
+                "relationship": "exclusive",
+                "mutexGroup": "tier",
+            }
+        )
+        for title in ("高档待遇", "低档待遇")
+    ]
+    policy = policy.model_copy(update={"outcomes": outcomes})
+    repository.drafts.append(policy)
+    enterprise = create_enterprise(client, income="5000000.00")
+
+    run = create_run(client, enterprise["id"], [str(policy.id)])
+
+    assessment = run["assessments"][0]
+    assert [item["status"] for item in assessment["outcomes"]] == ["conflict", "conflict"]
+    assert "互斥" in assessment["outcomes"][0]["note"]
+    assert "人工核对" in assessment["benefitSummary"]
