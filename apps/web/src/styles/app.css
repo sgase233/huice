@@ -489,8 +489,26 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @keyframes motion-card-enter { from { grid-template-rows: 0fr; opacity: 0; } to { grid-template-rows: 1fr; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .motion-card-slot { transition: none; } .motion-card-slot.is-entering { animation: none; } }
 
-.workbench-progress { position: fixed; z-index: 50; right: 1.25rem; bottom: 5.5rem; display: grid; gap: .5rem; width: min(24rem, calc(100vw - 2rem)); }
-.workbench-progress-card { padding: .9rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: .7rem; color: var(--ink); background: var(--surface); box-shadow: 0 6px 22px rgb(0 0 0 / .14); overflow-wrap: anywhere; }
+.workbench-progress { position: fixed; z-index: 50; right: 1.25rem; bottom: 5.5rem; display: grid; gap: .5rem; width: max-content; max-width: min(32rem, calc(100vw - 2rem)); }
+.workbench-progress-card { display: flex; align-items: center; gap: 1rem; padding: .9rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: .7rem; color: var(--ink); background: var(--surface); box-shadow: 0 6px 22px rgb(0 0 0 / .14); overflow-wrap: anywhere; }
 .workbench-progress-card p { margin: .35rem 0 0; color: var(--muted); font-size: .875rem; }
 .policy-logic-tree { margin: 1.5rem 0; padding-left: 1rem; border-left: 2px solid var(--line); }
 .policy-logic-tree > .panel { margin: .75rem 0; }
+
+.workbench-progress-copy { flex: 1 1 auto; min-width: 0; }
+.agent-activity { display: block; width: 2.5rem; height: 2.5rem; flex: 0 0 2.5rem; color: var(--ink); }
+.agent-activity.is-active .agent-globe-lines { transform-origin: 24px 24px; animation: agent-globe 3s ease-in-out infinite; }
+.agent-activity.is-active .agent-check { stroke-dasharray: 12; stroke-dashoffset: 12; animation: agent-check 1.8s ease-in-out infinite; }
+.agent-activity.is-active .agent-check--two { animation-delay: .25s; }
+.agent-activity.is-active .agent-check--three { animation-delay: .5s; }
+.agent-activity.is-active .agent-person-front { animation: agent-person 1.5s ease-in-out infinite; }
+.agent-activity.is-active .agent-person-back { animation: agent-friend 1.5s ease-in-out infinite; transform-origin: 32px 36px; }
+.agent-activity.is-active .agent-pencil { animation: agent-pencil 1.5s ease-in-out infinite; }
+.agent-activity.is-active .agent-edit-line { stroke-dasharray: 30; animation: agent-writing 1.5s ease-in-out infinite; }
+@keyframes agent-globe { 0%, 100% { transform: scaleX(1); } 50% { transform: scaleX(-1); } }
+@keyframes agent-check { 0%, 15% { stroke-dashoffset: 12; opacity: .25; } 40%, 75% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 12; opacity: .25; } }
+@keyframes agent-person { 0%, 100% { transform: translateY(0); } 35% { transform: translateY(-3px); } 65% { transform: translateY(0); } }
+@keyframes agent-friend { 0%, 100% { transform: translateX(0) scale(.9); opacity: 1; } 45% { transform: translateX(-5px) scale(.65); opacity: 0; } 75% { transform: translateX(1px) scale(1); opacity: 1; } }
+@keyframes agent-pencil { 0%, 100% { transform: translate(0, 0); } 40% { transform: translate(4px, -2px); } 65% { transform: translate(1px, -4px); } }
+@keyframes agent-writing { 0%, 100% { stroke-dashoffset: 0; } 45% { stroke-dashoffset: 25; } 75% { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .agent-activity.is-active .agent-globe-lines, .agent-activity.is-active .agent-check, .agent-activity.is-active .agent-person-front, .agent-activity.is-active .agent-person-back, .agent-activity.is-active .agent-pencil, .agent-activity.is-active .agent-edit-line { animation: none; } }

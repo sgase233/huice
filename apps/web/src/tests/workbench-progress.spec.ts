@@ -35,9 +35,30 @@ test('真实事件驱动状态卡，请求完成及断线不阻断业务', async
   await page.getByLabel('工作台处理进度').screenshot({ path: 'test-results/workbench-dark.png' });
   await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 1, stage: 'ingestion', state: 'started', occurredAt: '2026-12-07T00:00:00Z' }), operation);
   await expect(page.getByLabel('工作台处理进度')).not.toContainText('政策采集智能体');
-  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 3, stage: 'evaluation', state: 'started', index: { invalid: true }, total: 1 }), operation);
-  await expect(page.getByLabel('工作台处理进度')).toContainText('企业画像智能体');
-  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 3, stage: 'evaluation', state: 'started', index: 1, total: 2 }), operation);
+  const card = page.locator('.workbench-progress-card');
+  await page.setViewportSize({ width: 375, height: 800 });
+  for (const [index, stage] of ['ingestion', 'extraction', 'profile', 'explanation'].entries()) {
+    await page.evaluate(({ id, sequence, stage }) => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence, stage, state: 'started', index: 123456789, total: 123456789 }), { id: operation, sequence: index + 3, stage });
+    const icon = card.locator(`.agent-activity--${stage}`);
+    await expect(icon).toBeVisible();
+    const alignment = await card.evaluate(element => { const cardBox = element.getBoundingClientRect(); const iconBox = element.querySelector('svg')!.getBoundingClientRect(); return Math.abs(cardBox.top + cardBox.height / 2 - (iconBox.top + iconBox.height / 2)); });
+    expect(alignment).toBeLessThan(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    if (stage === 'profile') {
+      const opacity = await icon.locator('.agent-person-back').evaluate(element => (element.getAnimations()[0].effect as KeyframeEffect).getKeyframes().map(frame => frame.opacity));
+      expect(opacity).toContain('0');
+      expect(opacity).toContain('1');
+    }
+    await expect(icon).toHaveCSS('color', 'rgb(238, 238, 238)');
+    await card.screenshot({ path: `test-results/agent-${stage}-dark.png`, animations: 'disabled' });
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(card.locator('.agent-pencil')).toHaveCSS('animation-name', 'none');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await expect(card.locator('.agent-activity')).toHaveCSS('color', 'rgb(23, 23, 23)');
+  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 7, stage: 'evaluation', state: 'started', index: { invalid: true }, total: 1 }), operation);
+  await expect(page.getByLabel('工作台处理进度')).toContainText('政策解释智能体');
+  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 7, stage: 'evaluation', state: 'started', index: 1, total: 2 }), operation);
   await expect(page.getByLabel('工作台处理进度')).toContainText('正在处理第 1 项政策，共 2 项');
   await page.evaluate(() => (window as any).fakeEvents.instance.onerror());
   release();

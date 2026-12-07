@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import AgentActivityIcon from './AgentActivityIcon';
 import { baseUrl, setWorkbenchChannel, setWorkbenchObserver } from '../api/client';
 import type { WorkbenchAgentEvent, WorkbenchAgentStage } from '../api/types';
 
@@ -54,6 +55,6 @@ export default function WorkbenchProgress({ identity }: { identity: string }) {
   return <aside className="workbench-progress" aria-label="工作台处理进度" aria-live="polite">{visible.map(([id, item]) => {
     const event = item.event!;
     const outcome = item.finished ? (item.success ? '已完成' : '未完成，请查看操作提示') : event.state === 'started' ? `正在${actions[event.stage]}` : event.state === 'completed' ? `${actions[event.stage]}已完成` : event.state === 'degraded' ? '说明暂不可用，正在继续处理' : '处理遇到问题';
-    return <div className="workbench-progress-card" key={id}><strong>{labels[event.stage]} · {outcome}</strong>{event.index && event.total && <p>{item.finished ? '' : '正在处理'}第 {event.index} 项政策，共 {event.total} 项</p>}{item.previous && !item.finished && <p>{item.previous}</p>}</div>;
+    return <div className="workbench-progress-card" key={id}><div className="workbench-progress-copy"><strong>{labels[event.stage]} · {outcome}</strong>{event.index && event.total && <p>{item.finished ? '' : '正在处理'}第 {event.index} 项政策，共 {event.total} 项</p>}{item.previous && !item.finished && <p>{item.previous}</p>}</div>{(event.stage === 'ingestion' || event.stage === 'extraction' || event.stage === 'profile' || event.stage === 'explanation') && <AgentActivityIcon stage={event.stage} active={!item.finished && event.state === 'started'} />}</div>;
   })}</aside>;
 }
