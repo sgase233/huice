@@ -512,3 +512,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @keyframes agent-pencil { 0%, 100% { transform: translate(0, 0); } 40% { transform: translate(4px, -2px); } 65% { transform: translate(1px, -4px); } }
 @keyframes agent-writing { 0%, 100% { stroke-dashoffset: 0; } 45% { stroke-dashoffset: 25; } 75% { stroke-dashoffset: 0; } }
 @media (prefers-reduced-motion: reduce) { .agent-activity.is-active .agent-globe-lines, .agent-activity.is-active .agent-check, .agent-activity.is-active .agent-person-front, .agent-activity.is-active .agent-person-back, .agent-activity.is-active .agent-pencil, .agent-activity.is-active .agent-edit-line { animation: none; } }
+
+.workbench-progress-stack { display: grid; gap: .5rem; justify-items: end; }
+.workbench-progress-card { animation: progress-enter .5s cubic-bezier(0, 0, .2, 1) both; }
+.workbench-progress-card.is-leaving { animation: progress-leave 2.2s ease-out forwards; }
+.workbench-progress-copy p { overflow: hidden; animation: progress-expand .4s ease-out both, progress-text .4s ease .4s both; }
+@keyframes progress-enter { from { transform: translateX(calc(100% + 1.25rem)); } to { transform: translateX(0); } }
+@keyframes progress-leave { 0% { transform: translateY(calc(100% + .5rem)); opacity: 1; } 23%, 68% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(0); opacity: 0; } }
+@keyframes progress-text { from { opacity: 0; } to { opacity: 1; } }
+
+@keyframes progress-expand { from { max-height: 0; margin-top: 0; } to { max-height: 6rem; margin-top: .35rem; } }
