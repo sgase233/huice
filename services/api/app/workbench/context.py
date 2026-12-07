@@ -16,6 +16,26 @@ from .events import WorkbenchHub, WorkbenchOperation
 CHANNEL_HEADER = "X-Workbench-Channel"
 OPERATION_HEADER = "X-Operation-Id"
 
+#: 让 FastAPI 生成的 `/openapi.json` 与 `contracts/openapi.yaml` 对这两个可选头一致。
+WORKBENCH_OPENAPI_EXTRA = {
+    "parameters": [
+        {
+            "name": CHANNEL_HEADER,
+            "in": "header",
+            "required": False,
+            "description": "工作台 SSE 连接的 channelId（UUID）。缺失、格式错误或不属于当前会话时忽略，业务照常执行。",
+            "schema": {"type": "string", "format": "uuid"},
+        },
+        {
+            "name": OPERATION_HEADER,
+            "in": "header",
+            "required": False,
+            "description": "前端为一次用户操作生成的 UUID；同一次多政策分析沿用。缺失或格式错误时忽略。",
+            "schema": {"type": "string", "format": "uuid"},
+        },
+    ]
+}
+
 
 def owner_key(identity: Identity) -> str:
     """channel 归属：登录账号用 user_id，demo 会话用 demo_sid。"""

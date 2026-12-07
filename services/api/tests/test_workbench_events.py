@@ -149,6 +149,23 @@ def test_bind_operation_ignores_missing_or_foreign_headers(app):
     assert bind_operation(request, identity) is None
 
 
+def test_workbench_headers_are_documented_on_business_operations(app):
+    schema = app.openapi()
+    expected = {
+        ("post", "/api/v1/assessment-runs"),
+        ("post", "/api/v1/admin/policies/import"),
+        ("post", "/api/v1/admin/policies/{policyId}/extract"),
+        ("post", "/api/v1/enterprises"),
+        ("patch", "/api/v1/enterprises/{enterpriseId}/facts/{factKey}"),
+    }
+    for method, path in expected:
+        names = {
+            parameter["name"]
+            for parameter in schema["paths"][path][method].get("parameters", [])
+        }
+        assert {"X-Workbench-Channel", "X-Operation-Id"} <= names, (method, path)
+
+
 def test_cors_preflight_allows_the_two_workbench_headers(anon_client: TestClient):
     response = anon_client.options(
         "/api/v1/assessment-runs",

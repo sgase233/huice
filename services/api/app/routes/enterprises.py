@@ -37,6 +37,7 @@ from ..schemas import (
     FactUpdate,
 )
 from ..security import GatedRoute
+from ..workbench.context import WORKBENCH_OPENAPI_EXTRA
 from ..workbench.stages import workbench_stage
 from .guards import require_idempotency_key
 
@@ -83,6 +84,7 @@ def list_enterprises(
     response_model=Enterprise,
     operation_id="createEnterprise",
     summary="API-08",
+    openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
 @workbench_stage("profile")
 def create_enterprise(
@@ -248,6 +250,7 @@ def get_enterprise(
     response_model=Enterprise,
     operation_id="updateFact",
     summary="API-10",
+    openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
 @workbench_stage("profile")
 def update_fact(

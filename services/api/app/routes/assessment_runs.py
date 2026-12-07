@@ -36,7 +36,7 @@ from ..schemas import (
     TraceResponse,
 )
 from ..security import GatedRoute
-from ..workbench.context import bind_operation
+from ..workbench.context import WORKBENCH_OPENAPI_EXTRA, bind_operation
 
 router = APIRouter(tags=["public"], route_class=GatedRoute)
 #: 轨迹接口的门禁与公开接口相同；身份放宽到「会话或运维 Bearer」，角色与归属在处理器里判。
@@ -48,6 +48,7 @@ admin_router = APIRouter(tags=["admin"], route_class=GatedRoute)
     response_model=AssessmentRun,
     operation_id="createRun",
     summary="API-11",
+    openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
 def create_run(request: Request, body: AssessmentInput) -> AssessmentRun:
     identity = require_public_identity(request)
