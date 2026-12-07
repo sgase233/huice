@@ -12,6 +12,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from ..identity import require_public_identity
@@ -60,7 +61,8 @@ async def _stream(channel: Channel, hub: WorkbenchHub):
     },
 )
 async def subscribe_workbench_agent_events(request: Request) -> StreamingResponse:
-    identity = require_public_identity(request)
+    # 身份解析会同步查会话库：放进线程池，避免慢查询阻塞单 worker 的事件循环。
+    identity = await run_in_threadpool(require_public_identity, request)
     hub: WorkbenchHub = request.app.state.workbench_hub
     channel = hub.open_channel(owner_key(identity), loop=asyncio.get_running_loop())
     return StreamingResponse(

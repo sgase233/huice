@@ -124,6 +124,40 @@ def test_stream_starts_with_retry_and_ready_then_closes_the_channel():
     asyncio.run(scenario())
 
 
+def test_sse_identity_lookup_does_not_block_the_event_loop(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from app.routes import workbench as workbench_routes
+
+    class Identity:
+        user_id = uuid4()
+        demo_sid = None
+
+    def slow_identity(request):  # noqa: ANN001
+        time.sleep(0.2)
+        return Identity()
+
+    monkeypatch.setattr(workbench_routes, "require_public_identity", slow_identity)
+    hub = WorkbenchHub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(workbench_hub=hub))
+    )
+
+    async def scenario() -> float:
+        task = asyncio.create_task(
+            workbench_routes.subscribe_workbench_agent_events(request)
+        )
+        started = asyncio.get_running_loop().time()
+        await asyncio.sleep(0.05)
+        elapsed = asyncio.get_running_loop().time() - started
+        await task
+        return elapsed
+
+    # 同步身份查询走线程池：0.05s 的 sleep 能在查询完成前返回；若阻塞事件循环则会接近 0.2s。
+    assert asyncio.run(scenario()) < 0.15
+
+
 def test_sse_requires_identity(anon_client: TestClient):
     response = anon_client.get("/api/v1/workbench/agent-events")
 
