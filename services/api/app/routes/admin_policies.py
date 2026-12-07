@@ -50,7 +50,7 @@ from ..schemas import (
 )
 from ..identity import require_reviewer_or_bearer
 from ..security import GatedRoute
-from ..workbench.context import WORKBENCH_OPENAPI_EXTRA
+from ..workbench.context import WORKBENCH_OPENAPI_EXTRA, bind_operation
 from ..workbench.stages import workbench_stage
 from .guards import require_idempotency_key, require_if_match, require_reviewer_write
 
@@ -204,14 +204,13 @@ def get_admin_policy(
     summary="API-05",
     openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
-@workbench_stage("extraction")
 async def extract_policy(
     request: Request,
     response: Response,
     policyId: UUID,
     body: ExtractPolicyInput,
 ) -> ExtractionResult:
-    require_reviewer_write(request)
+    identity = require_reviewer_write(request)
     started_at = datetime.now(timezone.utc)
     expected_revision = require_if_match(request)
     idempotency_key = require_idempotency_key(request)
@@ -239,9 +238,14 @@ async def extract_policy(
         response.headers["ETag"] = f'"{draft.revision}"'
         return _normalize_replayed_usage(replayed)
 
-    sources = _extraction_sources(draft)
+    # 幂等重放已经在上面直接返回，不再进入这里：重放不冒充一次新的抽取执行。
+    operation = bind_operation(request, identity)
+    if operation is not None:
+        operation.emit("extraction", "started")
+
     attempt_started = time.monotonic()
     try:
+        sources = _extraction_sources(draft)
         outcome = await run_in_threadpool(
             extract_criteria,
             version=draft.version,
@@ -250,6 +254,8 @@ async def extract_policy(
             model_version=body.model_version,
         )
     except ApiProblem as problem:
+        if operation is not None:
+            operation.emit("extraction", "failed")
         # 调用已经发生：结果与用量/失败留痕都要独立于后面的草稿保存事务。
         await _record_failed_extraction(
             request,
@@ -259,6 +265,12 @@ async def extract_policy(
             elapsed_ms=int((time.monotonic() - attempt_started) * 1000),
         )
         raise
+    except Exception:
+        if operation is not None:
+            operation.emit("extraction", "failed")
+        raise
+    if operation is not None:
+        operation.emit("extraction", "completed")
 
     usage = outcome.usage
     extraction_model: str | None = None

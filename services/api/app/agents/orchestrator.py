@@ -104,7 +104,12 @@ def assess(
 
             if workbench is not None:
                 workbench.emit("profile", "started")
-            facts = rules.FactTable(fact_snapshots(_enterprise_facts(enterprise)))
+            try:
+                facts = rules.FactTable(fact_snapshots(_enterprise_facts(enterprise)))
+            except Exception:
+                if workbench is not None:
+                    workbench.emit("profile", "failed")
+                raise
             if workbench is not None:
                 workbench.emit("profile", "completed")
             period = (request.period.start_date, request.period.end_date)
@@ -112,16 +117,21 @@ def assess(
 
             if workbench is not None:
                 workbench.emit("evaluation", "started")
-            evaluations, cache_hits = _evaluate_all(
-                snapshots=snapshots,
-                facts=facts,
-                period=period,
-                as_of_date=as_of_date,
-                as_of=request.as_of,
-                enterprise_id=enterprise.id,
-                fact_version=enterprise.fact_version,
-                cache=cache or DISABLED_CACHE,
-            )
+            try:
+                evaluations, cache_hits = _evaluate_all(
+                    snapshots=snapshots,
+                    facts=facts,
+                    period=period,
+                    as_of_date=as_of_date,
+                    as_of=request.as_of,
+                    enterprise_id=enterprise.id,
+                    fact_version=enterprise.fact_version,
+                    cache=cache or DISABLED_CACHE,
+                )
+            except Exception:
+                if workbench is not None:
+                    workbench.emit("evaluation", "failed")
+                raise
             if workbench is not None:
                 workbench.emit("evaluation", "completed")
             evaluation_summary = "；".join(f"{item.policy_id}={item.result}" for item in evaluations)
@@ -171,20 +181,31 @@ def assess(
                         index=index,
                         total=total_policies,
                     )
-                assessment, usage, failure = _policy_assessment(
-                    snapshot=snapshot,
-                    evaluation=evaluation,
-                    missing=missing_by_policy[snapshot.id],
-                    question=question,
-                    llm=llm,
-                    boundary=versioning.PolicyBoundary(
-                        effective_to=snapshot.effective_to,
-                        window_closes_at=snapshot.window_closes_at,
-                    ),
-                    period=period,
-                    known_refs=known_refs,
-                    now=created_at,
-                )
+                try:
+                    assessment, usage, failure = _policy_assessment(
+                        snapshot=snapshot,
+                        evaluation=evaluation,
+                        missing=missing_by_policy[snapshot.id],
+                        question=question,
+                        llm=llm,
+                        boundary=versioning.PolicyBoundary(
+                            effective_to=snapshot.effective_to,
+                            window_closes_at=snapshot.window_closes_at,
+                        ),
+                        period=period,
+                        known_refs=known_refs,
+                        now=created_at,
+                    )
+                except Exception:
+                    if workbench is not None:
+                        workbench.emit(
+                            "explanation",
+                            "failed",
+                            policy_id=snapshot.id,
+                            index=index,
+                            total=total_policies,
+                        )
+                    raise
                 if workbench is not None:
                     workbench.emit(
                         "explanation",

@@ -216,6 +216,80 @@ def test_cors_preflight_allows_the_two_workbench_headers(anon_client: TestClient
     assert "x-operation-id" in allowed
 
 
+def test_an_evaluation_exception_emits_a_stage_failed_event(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.agents import orchestrator
+    from app.agents.contracts import AgentContext
+    from app.schemas import AssessmentInput
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def fail(self, error_category):  # noqa: ANN001
+            pass
+
+    class Repository:
+        def get_enterprise(self, enterprise_id):
+            return SimpleNamespace(id=enterprise_id, facts=[], fact_version="f" * 64)
+
+        def begin_run(self, header):
+            return Session()
+
+        def published_policy_snapshots(self, policy_ids):
+            return [SimpleNamespace(id=uuid4(), version="v1")]
+
+    class Recorder:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, stage, state, **fields):
+            self.events.append((stage, state, fields))
+
+    def boom(**_kwargs):
+        raise RuntimeError("rule engine failed")
+
+    monkeypatch.setattr(orchestrator, "_evaluate_all", boom)
+    request = AssessmentInput.model_validate(
+        {
+            "enterpriseId": str(uuid4()),
+            "policyIds": [str(uuid4())],
+            "asOf": "2026-10-23T10:00:00+08:00",
+            "period": YEAR,
+        }
+    )
+    context = AgentContext(
+        trace_id="trace",
+        as_of=request.as_of,
+        period=(date(2026, 1, 1), date(2026, 12, 31)),
+    )
+    recorder = Recorder()
+
+    try:
+        orchestrator.assess(
+            request=request,
+            context=context,
+            repository=Repository(),
+            llm=None,
+            workbench=recorder,
+        )
+    except RuntimeError:
+        pass
+    else:  # pragma: no cover - 上面的 boom 必须抛出
+        raise AssertionError("expected RuntimeError")
+
+    stages = [(stage, state) for stage, state, _fields in recorder.events]
+    assert ("profile", "started") in stages
+    assert ("profile", "completed") in stages
+    assert ("evaluation", "started") in stages
+    assert ("evaluation", "failed") in stages
+
+
 def test_workbench_headers_do_not_change_an_invalid_session_response(app):
     client = TestClient(app)
     client.cookies.set("huice_session", "invalid-session-token", path="/api")
