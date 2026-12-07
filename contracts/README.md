@@ -1,6 +1,6 @@
 # 接口契约
 
-`openapi.yaml` 是 HTTP 字段的单一真源，当前版本 `1.1.0-rc.1`（23 个操作 = API-01—API-16 + AUTH-01—AUTH-07，请求/响应 schema 与合成示例）。人工可读说明见[功能实现逻辑与接口协作约定](../docs/IMPLEMENTATION_AND_INTERFACE.md)，补充了版本、事实期间、清单与后台读取约束。
+`openapi.yaml` 是 HTTP 字段的单一真源，当前版本 `1.5.0-rc.1`（28 个操作 = API-01—API-16 + AUTH-01—AUTH-07 + E3 统计 + 事实删除 + 工作台 SSE，请求/响应 schema 与合成示例）。人工可读说明见[功能实现逻辑与接口协作约定](../docs/IMPLEMENTATION_AND_INTERFACE.md)，补充了版本、事实期间、清单与后台读取约束。
 
 M1 维护 OpenAPI，M2 审查前端可调用性，M3 审查业务含义。破坏性变更先更新契约与说明，由 M1/M2 确认并附迁移说明。
 
@@ -61,6 +61,7 @@ M1/M2 按实际兼容性选择下一契约版本，不预定 `1.1.0`；每个实
 | API-14 `getTrace` | `GET /assessment-runs/{runId}/trace` | 已实现；管理 Bearer、脱敏、阶段顺序重排；路径无 /admin 不代表公开可读 |
 | API-15 `listAdminPolicies` | `GET /admin/policies` | 已实现；`{items,nextCursor}`，无 ETag |
 | API-16 `getAdminPolicy` | `GET /admin/policies/{policyId}` | 已实现；200 + ETag，缺省取最新导入版本 |
+| 工作台 SSE `subscribeWorkbenchAgentEvents` | `GET /workbench/agent-events` | 已实现（`1.5.0-rc.1`）；`text/event-stream`，首帧 ready，其后 agent 事件；单 worker |
 | AUTH-01 `registerUser` | `POST /auth/register` | 已实现；201，事务内建账号与（企业用户）唯一企业 |
 | AUTH-02 `loginUser` | `POST /auth/login` | 已实现；下发 `huice_session`，返回 `csrfToken` |
 | AUTH-03 `logoutUser` | `POST /auth/logout` | 已实现；204，豁免演示门禁，无 401 分支 |

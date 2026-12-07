@@ -40,6 +40,8 @@ IMPLEMENTED = {
     ("post", "/auth/password"): "changePassword",
     ("get", "/enterprises"): "listEnterprises",
     ("get", "/assessment-runs"): "listRuns",
+    # 工作台 SSE：1.5.0-rc.1 新增。
+    ("get", "/workbench/agent-events"): "subscribeWorkbenchAgentEvents",
 }
 
 #: E2（#47）的 8 个发现/候选操作。首版只写在 ``contracts/openapi.e2-draft.yaml``，

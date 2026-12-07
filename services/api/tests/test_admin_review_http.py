@@ -171,6 +171,49 @@ def test_extract_is_idempotent_for_the_same_key_and_body(client, auth, repositor
     assert len(repository.saved_extractions) == 1
 
 
+def test_an_idempotent_replay_does_not_emit_an_extraction_stage(
+    app, client, auth, repository, reviewer_user
+):
+    draft = seed_draft(repository)
+    key = uuid4()
+    channel = app.state.workbench_hub.open_channel(f"user:{reviewer_user['id']}")
+    workbench_headers = {
+        "X-Workbench-Channel": str(channel.id),
+        "X-Operation-Id": str(uuid4()),
+    }
+
+    first = client.post(
+        f"/api/v1/admin/policies/{draft.id}/extract",
+        headers={**headers(auth, draft.revision, key=key), **workbench_headers},
+        json={"version": draft.version},
+    )
+    assert first.status_code == 200, first.text
+    first_events = []
+    while True:
+        try:
+            first_events.append(channel.queue.get_nowait())
+        except Exception:
+            break
+    assert [event["state"] for event in first_events] == ["started", "completed"]
+
+    second = client.post(
+        f"/api/v1/admin/policies/{draft.id}/extract",
+        headers={
+            **headers(auth, first.json()["draft"]["revision"], key=key),
+            **workbench_headers,
+        },
+        json={"version": draft.version},
+    )
+    assert second.status_code == 200, second.text
+    replayed_events = []
+    while True:
+        try:
+            replayed_events.append(channel.queue.get_nowait())
+        except Exception:
+            break
+    assert replayed_events == []
+
+
 def test_extract_records_the_extraction_step_for_the_trace(client, auth, repository):
     draft = seed_draft(repository)
     body = client.post(

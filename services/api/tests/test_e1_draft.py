@@ -117,6 +117,7 @@ POST_E1_OPERATIONS = {
     "getReviewWorkload",
     "getAssessmentRunTrends",
     "getProfileCompleteness",
+    "subscribeWorkbenchAgentEvents",
 }
 
 
@@ -146,7 +147,7 @@ def test_impact_rows_cover_exactly_the_mounted_operations():
     assert E1_ONLY_OPERATIONS <= set(contract)
     baseline = set(baseline_contract.values())
     assert len(baseline) == 16
-    assert len(contract) == 27
+    assert len(contract) == 28
 
     draft = yaml.safe_load(DRAFT_PATH.read_text(encoding="utf-8"))
     rows = {row["endpoint"] for row in draft["x-e1-impact"]}
@@ -251,4 +252,4 @@ def test_published_security_matches_current_classification():
     # 21 条是已发布契约（`contracts/openapi.yaml`）的路径数；另 6 条是 E2 的发现/候选
     # 路径、3 条是 E3 的统计路径、5 条是 E4 的助手与批量保存路径，已在跑但只写在各自的草案里。
     # 它们同样要过上面的 security 分类——草案评审通过并并入契约前，这份盘点把几批一起数着。
-    assert len(schema["paths"]) == 21 + 6 + 3 + 5
+    assert len(schema["paths"]) == 22 + 6 + 3 + 5

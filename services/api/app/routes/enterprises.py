@@ -37,6 +37,8 @@ from ..schemas import (
     FactUpdate,
 )
 from ..security import GatedRoute
+from ..workbench.context import WORKBENCH_OPENAPI_EXTRA
+from ..workbench.stages import workbench_stage
 from .guards import require_idempotency_key
 
 router = APIRouter(tags=["public"], route_class=GatedRoute)
@@ -82,7 +84,9 @@ def list_enterprises(
     response_model=Enterprise,
     operation_id="createEnterprise",
     summary="API-08",
+    openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
+@workbench_stage("profile")
 def create_enterprise(
     request: Request, response: Response, body: EnterpriseInput
 ) -> Enterprise:
@@ -131,6 +135,7 @@ def _create_owner(
     operation_id="applyFactBatch",
     summary="API-10b",
 )
+@workbench_stage("profile")
 def apply_facts_batch(
     request: Request,
     response: Response,
@@ -245,7 +250,9 @@ def get_enterprise(
     response_model=Enterprise,
     operation_id="updateFact",
     summary="API-10",
+    openapi_extra=WORKBENCH_OPENAPI_EXTRA,
 )
+@workbench_stage("profile")
 def update_fact(
     request: Request,
     response: Response,

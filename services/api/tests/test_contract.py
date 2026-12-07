@@ -32,6 +32,8 @@ class ContractTests(unittest.TestCase):
             ("post", "/assessment-runs"), ("get", "/assessment-runs/{runId}"),
             ("get", "/assessment-runs/{runId}/report.md"),
             ("get", "/assessment-runs/{runId}/trace"),
+            # 1.5.0-rc.1：工作台 SSE 事件。
+            ("get", "/workbench/agent-events"),
             ("get", "/admin/policies"), ("get", "/admin/policies/{policyId}"),
             # 1.1.0-rc.1 并入的 E1 端点（AUTH-01—07）。
             ("post", "/auth/register"), ("post", "/auth/login"), ("post", "/auth/logout"),
@@ -45,7 +47,7 @@ class ContractTests(unittest.TestCase):
         actual = {(method, path) for path, ops in CONTRACT["paths"].items() for method in ops}
         self.assertEqual(actual, expected)
         ids = [op["operationId"] for ops in CONTRACT["paths"].values() for op in ops.values()]
-        self.assertEqual(len(set(ids)), 27)
+        self.assertEqual(len(set(ids)), 28)
         self.assertEqual(CONTRACT["openapi"], "3.1.0")
         self.assertEqual(CONTRACT["servers"], [{"url": "/api/v1"}])
 

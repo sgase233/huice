@@ -41,7 +41,9 @@ from .routes import (
     health,
     metrics,
     policies,
+    workbench,
 )
+from .workbench.events import WorkbenchHub
 
 API_PREFIX = "/api/v1"
 
@@ -53,6 +55,8 @@ ALLOWED_REQUEST_HEADERS = (
     "If-Match",
     "Idempotency-Key",
     "X-CSRF-Token",
+    "X-Workbench-Channel",
+    "X-Operation-Id",
 )
 EXPOSED_RESPONSE_HEADERS = ("ETag", "X-Trace-Id", "Content-Disposition")
 ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -193,6 +197,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.object_store = object_store
     app.state.llm = llm_client
     app.state.cache = evaluation_cache
+    # 工作台实时事件：首版进程内、单 worker；重启即清空，不落库。
+    app.state.workbench_hub = WorkbenchHub()
 
     register_error_handlers(app)
 
@@ -209,6 +215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(admin_policies.router)
     api.include_router(discovery.router)
     api.include_router(metrics.router)
+    api.include_router(workbench.router)
     app.include_router(api, prefix=API_PREFIX)
 
     # 先加 TraceId、后加 CORS：CORS 位于最外层，错误响应也能带上跨域头。
