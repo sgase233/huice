@@ -606,6 +606,9 @@ class OutcomeAssessment(WireModel):
     fact_refs: list[FactRef]
     missing: list[FactRef]
     evidence_refs: list[EvidenceRef]
+    #: 政策原文写明的标准/上限，不是企业实际可得。
+    policy_amount: NonEmptyStr | None = None
+    #: 按企业事实与政策比例算出的估算值；仅参考。
     estimated_amount: NonEmptyStr | None = None
     estimate_note: NonEmptyStr | None = None
 

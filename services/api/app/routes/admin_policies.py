@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -31,9 +32,14 @@ from ..agents.ingestion import (
     prepare_sources,
     validate_official_url,
 )
-from ..domain.citations import CriterionInput, SourceSpanCheck, SourceText
+from ..domain.citations import (
+    CriterionInput,
+    SourceSpanCheck,
+    SourceText,
+    validate_criterion,
+)
 from ..domain.packing import pack_criteria
-from ..domain.rules import POLICY_BLOCKING_CODES, POLICY_UNSATISFIABLE
+from ..domain.rules import FACT_UNITS, POLICY_BLOCKING_CODES, POLICY_UNSATISFIABLE
 from ..errors import ApiProblem, trace_id_of
 from ..integrations.storage import CriterionRecord, FindingRecord
 from ..schemas import (
@@ -655,7 +661,15 @@ def _validate_outcomes(
     if outcomes is None:
         return None
     criterion_set = set(criterion_ids)
-    source_ids = {item.id for item in draft.sources}
+    source_texts = {
+        item.id: SourceText(
+            id=item.id,
+            source_url=item.source_url,
+            text=item.text,
+            kind=item.kind,
+        )
+        for item in draft.sources
+    }
     seen: set[UUID] = set()
     payload: list[dict[str, Any]] = []
     for index, item in enumerate(outcomes):
@@ -683,15 +697,41 @@ def _validate_outcomes(
                 "待遇出口引用了不属于该版本的条款。",
                 {"criterionIds": [str(ref) for ref in missing]},
             )
-        bad_sources = [
-            span.source_id for span in item.source_spans if span.source_id not in source_ids
-        ]
-        if bad_sources:
+        spans = tuple(
+            SourceSpanCheck(
+                source_id=span.source_id,
+                source_url=span.source_url,
+                source_version=span.source_version,
+                page=span.page,
+                section=span.section,
+                quote=span.quote,
+                text_hash=span.text_hash,
+            )
+            for span in item.source_spans
+        )
+        verdict = validate_criterion(
+            CriterionInput(
+                id=item.outcome_id,
+                title=item.title,
+                review_finding=item.review_finding,
+                spans=spans,
+                expression=None,
+            ),
+            source_texts,
+            version=draft.version,
+        )
+        if not verdict.passed:
             raise ApiProblem(
                 422,
-                "OUTCOME_SOURCE_NOT_FOUND",
-                "待遇出口的来源不属于该政策版本。",
-                {"sourceIds": [str(source) for source in bad_sources]},
+                "OUTCOME_SOURCE_INVALID",
+                "待遇出口的原文引用未通过校验，请核对来源、引文与哈希后重试。",
+                {
+                    "outcomeId": str(item.outcome_id),
+                    "findings": [
+                        {"code": finding.code, "message": finding.message}
+                        for finding in verdict.findings
+                    ],
+                },
             )
         if item.relationship == "exclusive" and not item.mutex_group:
             raise ApiProblem(
@@ -700,12 +740,54 @@ def _validate_outcomes(
                 "互斥待遇必须标注互斥组。",
                 {"fieldErrors": [{"field": f"outcomes[{index}].mutexGroup", "message": "缺少互斥组"}]},
             )
-        if item.benefit_ratio is not None and item.benefit_base is None:
+        try:
+            amount = Decimal(item.benefit_amount) if item.benefit_amount is not None else None
+            ratio = Decimal(item.benefit_ratio) if item.benefit_ratio is not None else None
+            cap = Decimal(item.benefit_cap) if item.benefit_cap is not None else None
+        except (InvalidOperation, ValueError):
+            raise ApiProblem(
+                422,
+                "OUTCOME_AMOUNT_INVALID",
+                "待遇金额、比例或上限必须是有限十进制数。",
+                {"fieldErrors": [{"field": f"outcomes[{index}]", "message": "数值无法解析"}]},
+            ) from None
+        if amount is not None and (not amount.is_finite() or amount < 0):
+            raise ApiProblem(422, "OUTCOME_AMOUNT_INVALID", "待遇金额不能为负。")
+        if cap is not None and (not cap.is_finite() or cap < 0):
+            raise ApiProblem(422, "OUTCOME_AMOUNT_INVALID", "待遇上限不能为负。")
+        if ratio is not None and (not ratio.is_finite() or ratio <= 0 or ratio > 1):
+            raise ApiProblem(
+                422,
+                "OUTCOME_RATIO_INVALID",
+                "待遇比例必须在 0 到 1 之间（例如 4% 写 0.04）。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].benefitRatio", "message": "比例超出 0–1"}]},
+            )
+        if ratio is not None and item.benefit_base is None:
             raise ApiProblem(
                 422,
                 "OUTCOME_RATIO_BASE_REQUIRED",
                 "按比例测算的待遇必须指定基数事实。",
                 {"fieldErrors": [{"field": f"outcomes[{index}].benefitBase", "message": "缺少基数事实"}]},
+            )
+        if item.benefit_base is not None:
+            if ratio is None:
+                raise ApiProblem(
+                    422,
+                    "OUTCOME_RATIO_BASE_UNUSED",
+                    "只有按比例测算时才需要基数事实。",
+                )
+            if FACT_UNITS.get(item.benefit_base) != "CNY":
+                raise ApiProblem(
+                    422,
+                    "OUTCOME_BASE_NOT_AMOUNT",
+                    "基数事实必须是人民币金额类字段。",
+                    {"fieldErrors": [{"field": f"outcomes[{index}].benefitBase", "message": "不是金额字段"}]},
+                )
+        if amount is not None and ratio is not None:
+            raise ApiProblem(
+                422,
+                "OUTCOME_AMOUNT_AMBIGUOUS",
+                "同一待遇不能同时写固定金额和比例，请拆成两个待遇。",
             )
         payload.append(
             PolicyOutcome(

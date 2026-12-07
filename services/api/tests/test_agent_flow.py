@@ -434,6 +434,11 @@ def test_policy_outcomes_are_evaluated_and_summarised(client, repository):
     assert result["estimatedAmount"] == "400000.00"
     assert "可叠加" in assessment["benefitSummary"]
     assert "400000.00" in assessment["benefitSummary"]
+    # 测算基数也要进入失效依赖，否则收入变化不会让旧金额失效。
+    from datetime import date
+
+    dependencies = repository.saved_runs[-1]["dependencies"][policy.id]
+    assert ("taxableIncome", date(2026, 1, 1), date(2026, 12, 31)) in dependencies
 
 
 def test_a_failed_status_write_does_not_mask_the_original_error():

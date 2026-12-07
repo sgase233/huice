@@ -1265,10 +1265,11 @@ def _group_status(results: Sequence[str], mode: str) -> str:
             return INSUFFICIENT
         return SATISFIED
     if mode == "any":
-        if SATISFIED in results:
-            return SATISFIED
+        # 与政策级四态一致：冲突优先，不能因为另一分支满足就掩盖需复核的分支。
         if CONFLICT in results:
             return CONFLICT
+        if SATISFIED in results:
+            return SATISFIED
         if INSUFFICIENT in results:
             return INSUFFICIENT
         return NOT_SATISFIED

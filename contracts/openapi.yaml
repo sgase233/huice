@@ -2952,6 +2952,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EvidenceRef'
+        policyAmount:
+          anyOf:
+          - type: string
+          - type: 'null'
         estimatedAmount:
           anyOf:
           - type: string
