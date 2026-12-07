@@ -653,6 +653,27 @@ def _criterion_result(
     )
 
 
+def _blocking_criterion_ids(when, results) -> list[UUID]:
+    """按 all/any/none 的实际作用找出真正挡住出口的条件。"""
+
+    by_id = {item.criterion_id: item.result for item in results}
+    blocking: list[UUID] = []
+
+    def result_of(criterion_id) -> str:
+        return by_id.get(criterion_id, rules.INSUFFICIENT)
+
+    for criterion_id in when.all:
+        if result_of(criterion_id) != rules.SATISFIED:
+            blocking.append(criterion_id)
+    any_ids = list(when.any)
+    if any_ids and not any(result_of(item) == rules.SATISFIED for item in any_ids):
+        blocking.extend(any_ids)
+    for criterion_id in when.none:
+        if result_of(criterion_id) == rules.SATISFIED:
+            blocking.append(criterion_id)
+    return list(dict.fromkeys(blocking))
+
+
 def _outcome_assessment(
     snapshot: PolicySnapshot,
     outcome,
@@ -708,6 +729,15 @@ def _outcome_assessment(
         )
         for span in outcome.source_spans
     ]
+    note = None
+    if outcome_eval.status == "not_matched":
+        blocking = _blocking_criterion_ids(outcome.when, evaluation.criteria)
+        titles = {item.rule.id: item.rule.title for item in snapshot.criteria}
+        if blocking:
+            note = "未满足：" + "、".join(
+                titles.get(item, str(item)) for item in blocking
+            ) + "。"
+    policy_cap = str(outcome.benefit_cap) if outcome.benefit_cap is not None else None
     policy_amount = None
     estimated_amount = None
     estimate_note = None
@@ -734,11 +764,13 @@ def _outcome_assessment(
         outcome_type=outcome.outcome_type,
         status=outcome_eval.status,
         relationship=outcome.relationship,
+        note=note,
         conditions=conditions,
         fact_refs=fact_refs,
         missing=missing,
         evidence_refs=evidence,
         policy_amount=policy_amount,
+        policy_cap=policy_cap,
         estimated_amount=estimated_amount,
         estimate_note=estimate_note,
     )
@@ -797,6 +829,8 @@ def _benefit_summary(
                     f"政策写明的标准或上限为 {item.policy_amount} 元，"
                     "不是企业实际可得金额。"
                 )
+            if item.policy_cap is not None:
+                text += f"政策写明的上限为 {item.policy_cap} 元，不是企业实际可得金额。"
             if item.estimated_amount is not None:
                 text += (
                     f"按本次企业事实测算约 {item.estimated_amount} 元，"
@@ -805,12 +839,7 @@ def _benefit_summary(
             text += evidence_text(item)
             parts.append(text)
         elif item.status == "not_matched":
-            failed = [cond.criterion_id for cond in item.conditions if cond.result == "not_satisfied"]
-            parts.append(
-                f"「{item.title}」："
-                + (f"未满足「{names(failed)}」。" if failed else "部分条件未满足。")
-                + "暂不能申请。"
-            )
+            parts.append(f"「{item.title}」：{item.note or '部分条件未满足。'}暂不能申请。")
         elif item.status == "insufficient_evidence":
             parts.append(
                 f"「{item.title}」：所需条件信息还不完整，"

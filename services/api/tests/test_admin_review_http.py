@@ -1153,3 +1153,43 @@ def test_outcome_ratio_must_be_between_zero_and_one(client, auth, repository):
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "OUTCOME_RATIO_INVALID"
+
+
+def test_changed_criterion_requires_outcome_revalidation(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "研发加计扣除",
+        "description": "符合条件的研发支出可按规定加计扣除",
+        "outcomeType": "tax_benefit",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": criterion["sourceSpans"],
+        "reviewFinding": "none",
+    }
+    first = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+    assert first.status_code == 200, first.text
+
+    changed = criterion_payload(
+        draft,
+        expression={**THRESHOLD_EXPRESSION, "value": "5000000"},
+    )
+    changed["id"] = criterion["id"]
+    rejected = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, first.json()["draft"]["revision"]),
+        json={"version": draft.version, "criteria": [changed]},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["code"] == "OUTCOME_REVALIDATION_REQUIRED"
+
+    confirmed = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, first.json()["draft"]["revision"]),
+        json={"version": draft.version, "criteria": [changed], "outcomes": [outcome]},
+    )
+    assert confirmed.status_code == 200, confirmed.text

@@ -377,6 +377,15 @@ def save_criteria(
         for item in body.criteria
     ]
     records, findings = _collect_validation(draft, drafts)
+    if body.outcomes is None:
+        stale_outcomes = _outcomes_needing_revalidation(draft, records)
+        if stale_outcomes:
+            raise ApiProblem(
+                422,
+                "OUTCOME_REVALIDATION_REQUIRED",
+                "待遇绑定的条款内容已变化，请重新提交待遇出口后再发布。",
+                {"outcomeIds": [str(item) for item in stale_outcomes]},
+            )
     outcomes = _validate_outcomes(draft, body.outcomes, ids)
 
     saved = repository.save_criteria(
@@ -796,6 +805,38 @@ def _validate_outcomes(
             ).model_dump(by_alias=True, mode="json")
         )
     return payload
+
+
+
+def _outcomes_needing_revalidation(
+    draft: PolicyDraft, records: list[CriterionRecord]
+) -> list[UUID]:
+    """条款表达式/引用变化后，引用它的既有待遇必须重新确认绑定。"""
+
+    old = {item.id: item for item in draft.criteria}
+    new = {item.id: item for item in records}
+    changed: set[UUID] = set()
+    for criterion_id, before in old.items():
+        after = new.get(criterion_id)
+        if after is None:
+            changed.add(criterion_id)
+            continue
+        before_spans = [
+            span.model_dump(by_alias=True, mode="json") for span in before.source_spans
+        ]
+        if (
+            dict(before.expression or {}) != dict(after.expression or {})
+            or before_spans != list(after.spans)
+            or before.review_finding != after.review_finding
+        ):
+            changed.add(criterion_id)
+    if not changed:
+        return []
+    return [
+        item.outcome_id
+        for item in draft.outcomes
+        if changed.intersection([*item.when.all, *item.when.any, *item.when.none])
+    ]
 
 
 def _collect_validation(

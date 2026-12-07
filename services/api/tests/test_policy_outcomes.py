@@ -112,3 +112,17 @@ def test_a_closed_policy_keeps_the_closed_notice_in_the_summary():
     assert summary is not None
     assert "已关闭" in summary
     assert "仅供历史核对" in summary
+
+
+def test_blocking_conditions_follow_the_combination_semantics():
+    from types import SimpleNamespace
+
+    from app.agents.orchestrator import _blocking_criterion_ids
+
+    a, b, c = _criterion(NOT_SATISFIED), _criterion(SATISFIED), _criterion(SATISFIED)
+    when = SimpleNamespace(
+        all=[],
+        any=[a.criterion_id, b.criterion_id],
+        none=[c.criterion_id],
+    )
+    assert _blocking_criterion_ids(when, [a, b, c]) == [c.criterion_id]

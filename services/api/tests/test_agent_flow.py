@@ -564,3 +564,37 @@ def test_policy_standard_amount_is_not_reported_as_an_estimate(client, repositor
     assert result["estimatedAmount"] is None
     assert "政策写明的标准或上限" in assessment["benefitSummary"]
     assert "按本次企业事实测算" not in assessment["benefitSummary"]
+
+
+def test_policy_cap_only_is_returned_and_summarised(client, repository):
+    from uuid import uuid4
+
+    from app.schemas import PolicyOutcome
+
+    policy = published_draft(expressions=[INCOME_GATE])
+    criterion = policy.criteria[0]
+    span = criterion.source_spans[0]
+    outcome = PolicyOutcome.model_validate(
+        {
+            "outcomeId": str(uuid4()),
+            "title": "最高限额",
+            "description": "政策只写最高限额",
+            "outcomeType": "funding",
+            "when": {"all": [str(criterion.id)], "any": [], "none": []},
+            "sourceSpans": [span.model_dump(by_alias=True)],
+            "reviewFinding": "none",
+            "validationStatus": "passed",
+            "benefitCap": "800000.00",
+        }
+    )
+    policy = policy.model_copy(update={"outcomes": [outcome]})
+    repository.drafts.append(policy)
+    enterprise = create_enterprise(client, income="5000000.00")
+
+    run = create_run(client, enterprise["id"], [str(policy.id)])
+
+    assessment = run["assessments"][0]
+    [result] = assessment["outcomes"]
+    assert result["policyCap"] == "800000.00"
+    assert result["estimatedAmount"] is None
+    assert "上限为 800000.00 元" in assessment["benefitSummary"]
