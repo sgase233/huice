@@ -3,6 +3,25 @@
 
 export type UUID = string;
 
+export type WorkbenchAgentStage = "ingestion" | "extraction" | "profile" | "explanation" | "evaluation" | "operation";
+
+export type WorkbenchAgentState = "started" | "completed" | "degraded" | "failed";
+
+export type WorkbenchAgentReady = {
+  channelId: UUID;
+};
+
+export type WorkbenchAgentEvent = {
+  operationId: UUID;
+  sequence: number;
+  stage: WorkbenchAgentStage;
+  state: WorkbenchAgentState;
+  occurredAt: Timestamp;
+  policyId?: UUID;
+  index?: number;
+  total?: number;
+};
+
 export type Date = string;
 
 export type Timestamp = string;
