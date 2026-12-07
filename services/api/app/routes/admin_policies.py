@@ -50,6 +50,7 @@ from ..schemas import (
 )
 from ..identity import require_reviewer_or_bearer
 from ..security import GatedRoute
+from ..workbench.stages import workbench_stage
 from .guards import require_idempotency_key, require_if_match, require_reviewer_write
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ ALLOWED_FORM_PARTS = frozenset({"metadata", "files"})
     operation_id="importPolicy",
     summary="API-04",
 )
+@workbench_stage("ingestion")
 async def import_policy(request: Request, response: Response) -> PolicyDraft:
     require_reviewer_write(request)
     started_at = datetime.now(timezone.utc)
@@ -199,6 +201,7 @@ def get_admin_policy(
     operation_id="extractPolicy",
     summary="API-05",
 )
+@workbench_stage("extraction")
 async def extract_policy(
     request: Request,
     response: Response,

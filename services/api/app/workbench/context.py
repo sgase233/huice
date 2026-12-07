@@ -47,18 +47,3 @@ def bind_operation(request: Request, identity: Identity) -> WorkbenchOperation |
         return None
     return WorkbenchOperation(hub=hub, channel=channel, operation_id=operation_id)
 
-
-def stage_for_request(request: Request) -> str | None:
-    """中间件用：按路径判断这次请求属于哪个角色阶段（无需解析 headers 之外的东西）。"""
-
-    path = request.url.path
-    if request.method == "POST" and path.endswith("/admin/policies/import"):
-        return "ingestion"
-    if request.method == "POST" and path.endswith("/extract") and "/admin/policies/" in path:
-        return "extraction"
-    if request.method in {"POST", "PATCH"} and (
-        path.endswith("/enterprises")
-        or "/enterprises/" in path
-    ):
-        return "profile"
-    return None

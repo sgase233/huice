@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from queue import Queue
+import asyncio
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from app.routes.workbench import _stream
-from app.workbench.context import bind_operation, owner_key, stage_for_request
+from app.workbench.context import bind_operation
 from app.workbench.events import WorkbenchHub
 
 from support import published_draft
@@ -63,6 +63,26 @@ def test_publish_event_takes_sequence_and_enqueues_under_one_lock():
     assert sequences == list(range(1, 13))
 
 
+def test_touch_keeps_an_idle_channel_alive():
+    class Clock:
+        now = 0.0
+
+        def __call__(self) -> float:
+            return self.now
+
+    clock = Clock()
+    hub = WorkbenchHub(channel_ttl=10.0, clock=clock)
+    channel = hub.open_channel("user:one")
+
+    clock.now = 9.0
+    hub.touch(channel.id)
+    clock.now = 18.0
+    assert hub.channel_for(channel.id, "user:one") is channel
+
+    clock.now = 29.0
+    assert hub.channel_for(channel.id, "user:one") is None
+
+
 def test_channel_owner_mismatch_is_rejected():
     hub = WorkbenchHub()
     channel = hub.open_channel("user:one")
@@ -82,17 +102,26 @@ def test_publish_drops_oldest_when_the_queue_is_full():
 
 
 def test_stream_starts_with_retry_and_ready_then_closes_the_channel():
-    hub = WorkbenchHub()
-    channel = hub.open_channel("user:one")
-    stream = _stream(channel, hub)
+    async def scenario() -> None:
+        hub = WorkbenchHub()
+        channel = hub.open_channel("user:one", loop=asyncio.get_running_loop())
+        stream = _stream(channel, hub)
 
-    assert next(stream) == "retry: 3000\n\n"
-    ready = next(stream)
-    assert "event: ready" in ready
-    assert str(channel.id) in ready
+        assert await anext(stream) == "retry: 3000\n\n"
+        ready = await anext(stream)
+        assert "event: ready" in ready
+        assert str(channel.id) in ready
 
-    stream.close()
-    assert hub.channel_for(channel.id, "user:one") is None
+        operation_id = uuid4()
+        hub.publish_event(channel, operation_id, {"operationId": str(operation_id)})
+        agent = await anext(stream)
+        assert "event: agent" in agent
+        assert str(operation_id) in agent
+
+        await stream.aclose()
+        assert hub.channel_for(channel.id, "user:one") is None
+
+    asyncio.run(scenario())
 
 
 def test_sse_requires_identity(anon_client: TestClient):
@@ -136,17 +165,53 @@ def test_cors_preflight_allows_the_two_workbench_headers(anon_client: TestClient
     assert "x-operation-id" in allowed
 
 
-def test_stage_mapping_covers_import_extract_and_profile():
-    def request(method: str, path: str) -> Request:
-        return Request({"type": "http", "method": method, "path": path, "headers": [], "app": None})
+def test_workbench_headers_do_not_change_an_invalid_session_response(app):
+    client = TestClient(app)
+    client.cookies.set("huice_session", "invalid-session-token", path="/api")
 
-    assert stage_for_request(request("POST", "/api/v1/admin/policies/import")) == "ingestion"
-    assert (
-        stage_for_request(request("POST", f"/api/v1/admin/policies/{uuid4()}/extract"))
-        == "extraction"
+    response = client.post(
+        "/api/v1/enterprises",
+        headers=_headers(uuid4(), uuid4()),
+        json={
+            "nameSynthetic": "无效会话企业",
+            "period": YEAR,
+            "facts": [
+                {"key": "region", "value": "440300", "unit": "code", "period": YEAR, "source": "user_input"},
+                {"key": "industry", "value": "F51", "unit": "code", "period": YEAR, "source": "user_input"},
+            ],
+        },
     )
-    assert stage_for_request(request("POST", "/api/v1/enterprises")) == "profile"
-    assert stage_for_request(request("GET", "/api/v1/enterprises")) is None
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] in {"UNAUTHENTICATED", "SESSION_INVALID"}
+
+
+def test_workbench_headers_do_not_bypass_the_restricted_gate():
+    from app.config import Settings
+    from app.main import create_app
+    from support import ADMIN_TOKEN, DEMO_SESSION_SECRET
+
+    application = create_app(
+        Settings(
+            app_env="demo",
+            demo_access_mode="restricted",
+            database_url="postgresql://huice:huice@127.0.0.1:5432/huice_test",
+            admin_token=ADMIN_TOKEN,
+            demo_session_secret=DEMO_SESSION_SECRET,
+            object_store_mode="local",
+            local_object_dir=".local-objects-test",
+        )
+    )
+    client = TestClient(application)
+
+    response = client.post(
+        "/api/v1/enterprises",
+        headers=_headers(uuid4(), uuid4()),
+        json={"nameSynthetic": "门禁企业", "period": YEAR, "facts": []},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "DEMO_SESSION_REQUIRED"
 
 
 def test_analysis_publishes_ordered_stage_events(client, app, repository, enterprise_user):
@@ -257,7 +322,7 @@ def test_explanation_failure_is_reported_as_degraded(client, app, repository, en
     assert stages[-1] == ("operation", "completed")
 
 
-def test_profile_save_publishes_events_via_middleware(client, app, enterprise_user):
+def test_profile_save_publishes_events_via_decorator(client, app, enterprise_user):
     channel = app.state.workbench_hub.open_channel(f"user:{enterprise_user['id']}")
     operation_id = uuid4()
 

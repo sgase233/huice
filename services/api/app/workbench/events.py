@@ -5,17 +5,21 @@
 - 只承载展示字段：阶段、状态、序号、政策 id 与政策序号；不写业务内容、不落库；
 - 发布失败只丢事件，业务请求照常完成；
 - 首版单 worker：channel 与 operation 序号都是进程内存，重启即清空。
+
+SSE 连接使用端口上的 ``asyncio.Queue``：业务线程通过 ``call_soon_threadsafe`` 投递，
+不会因为空闲订阅占用同步线程池。单元测试可以在没有事件循环时用普通 ``queue.Queue``。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from queue import Empty, Full, Queue
 from threading import Lock
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 logger = logging.getLogger(__name__)
@@ -32,14 +36,19 @@ DEFAULT_CHANNEL_TTL = 3600.0
 #: operation 的序号记录保留多久（秒）。
 DEFAULT_OPERATION_TTL = 600.0
 
+_QUEUE_FULL = (Full, asyncio.QueueFull)
+_QUEUE_EMPTY = (Empty, asyncio.QueueEmpty)
+
 
 @dataclass(slots=True)
 class Channel:
     id: UUID
     owner: str
-    queue: Queue[dict]
+    #: SSE 连接是 ``asyncio.Queue``；无事件循环的单元测试用 ``queue.Queue``。
+    queue: Any
     created_at: float
     last_seen: float
+    loop: Any = None
 
 
 @dataclass(slots=True)
@@ -68,16 +77,20 @@ class WorkbenchHub:
         self._lock = Lock()
 
     # --- channel -----------------------------------------------------
-    def open_channel(self, owner: str) -> Channel:
+    def open_channel(self, owner: str, *, loop: Any = None) -> Channel:
         now = self._clock()
+        queue = asyncio.Queue(maxsize=self._queue_size) if loop is not None else Queue(
+            maxsize=self._queue_size
+        )
         with self._lock:
             self._purge_locked(now)
             channel = Channel(
                 id=uuid4(),
                 owner=owner,
-                queue=Queue(maxsize=self._queue_size),
+                queue=queue,
                 created_at=now,
                 last_seen=now,
+                loop=loop,
             )
             self._channels[channel.id] = channel
             return channel
@@ -96,6 +109,14 @@ class WorkbenchHub:
             channel.last_seen = now
             return channel
 
+    def touch(self, channel_id: UUID) -> None:
+        """心跳续期：空闲连接只要还在收心跳，就不算过期。"""
+
+        with self._lock:
+            channel = self._channels.get(channel_id)
+            if channel is not None:
+                channel.last_seen = self._clock()
+
     def close_channel(self, channel_id: UUID) -> None:
         with self._lock:
             self._channels.pop(channel_id, None)
@@ -104,12 +125,12 @@ class WorkbenchHub:
         """非阻塞入队；队满丢最旧。任何异常都不向业务层传播。"""
 
         try:
-            self._enqueue(channel, event)
+            self._deliver(channel, event)
         except Exception:  # noqa: BLE001 - 展示层失败不能影响业务
             logger.warning("工作台事件入队失败 operation=%s", event.get("operationId"), exc_info=True)
 
     def publish_event(self, channel: Channel, operation_id: UUID, event: dict) -> None:
-        """在同一把锁里「取号 + 入队」：并发阶段不会出现后取号先发布。"""
+        """在同一把锁里「取号 + 投递」：并发阶段不会出现后取号先发布。"""
 
         now = self._clock()
         try:
@@ -119,7 +140,7 @@ class WorkbenchHub:
                 state.sequence += 1
                 state.last_used = now
                 event["sequence"] = state.sequence
-                self._enqueue(channel, event)
+                self._deliver(channel, event)
         except Exception:  # noqa: BLE001 - 展示层失败不能影响业务
             logger.warning(
                 "工作台事件发布失败 operation=%s stage=%s",
@@ -128,17 +149,24 @@ class WorkbenchHub:
                 exc_info=True,
             )
 
-    def _enqueue(self, channel: Channel, event: dict) -> None:
+    def _deliver(self, channel: Channel, event: dict) -> None:
+        if channel.loop is not None:
+            channel.loop.call_soon_threadsafe(self._put_drop, channel.queue, event)
+            return
+        self._put_drop(channel.queue, event)
+
+    @staticmethod
+    def _put_drop(queue: Any, event: dict) -> None:
         try:
-            channel.queue.put_nowait(event)
-        except Full:
+            queue.put_nowait(event)
+        except _QUEUE_FULL:
             try:
-                channel.queue.get_nowait()
-            except Empty:  # pragma: no cover - 竞态兜底
+                queue.get_nowait()
+            except _QUEUE_EMPTY:  # pragma: no cover - 竞态兜底
                 pass
             try:
-                channel.queue.put_nowait(event)
-            except Full:  # pragma: no cover - 并发下仍满时直接放弃
+                queue.put_nowait(event)
+            except _QUEUE_FULL:  # pragma: no cover - 并发下仍满时直接放弃
                 logger.warning("工作台事件队列已满，丢弃事件 operation=%s", event.get("operationId"))
 
     # --- operation ---------------------------------------------------

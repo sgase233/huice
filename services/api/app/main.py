@@ -44,7 +44,6 @@ from .routes import (
     workbench,
 )
 from .workbench.events import WorkbenchHub
-from .workbench.middleware import WorkbenchStageMiddleware
 
 API_PREFIX = "/api/v1"
 
@@ -221,7 +220,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # 先加 TraceId、后加 CORS：CORS 位于最外层，错误响应也能带上跨域头。
     app.add_middleware(TraceIdMiddleware)
-    app.add_middleware(WorkbenchStageMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved.cors_origins),
