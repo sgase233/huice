@@ -33,8 +33,9 @@ WorkbenchState = Literal["started", "completed", "degraded", "failed"]
 DEFAULT_QUEUE_SIZE = 64
 #: channel 空闲多久后由下一次操作顺手清理（秒）。
 DEFAULT_CHANNEL_TTL = 3600.0
-#: operation 的序号记录保留多久（秒）。
-DEFAULT_OPERATION_TTL = 600.0
+#: operation 的序号记录保留多久（秒）。不能短于一次长耗时操作（导入/抽取/多政策分析），
+#: 否则序号会在操作中途被清掉、从 1 重新开始，前端按 sequence 去重会乱序。
+DEFAULT_OPERATION_TTL = 3600.0
 
 _QUEUE_FULL = (Full, asyncio.QueueFull)
 _QUEUE_EMPTY = (Empty, asyncio.QueueEmpty)
