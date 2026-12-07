@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Sequence
@@ -495,16 +494,12 @@ def _policy_assessment(
                         "note": "同一互斥组有多个待遇同时满足，请按申报口径人工核对。",
                     }
                 )
-    benefit_summary = _polish_benefit_summary(
-        llm,
-        _benefit_summary(
-            outcome_items,
-            closed=snapshot.closed,
-            criterion_titles={item.rule.id: item.rule.title for item in snapshot.criteria},
-            facts=facts,
-        ),
-        policy_id=snapshot.id,
-        version=snapshot.version,
+    # 首版不做模型润色：资格状态、金额性质与限定必须保持确定性文本。
+    benefit_summary = _benefit_summary(
+        outcome_items,
+        closed=snapshot.closed,
+        criterion_titles={item.rule.id: item.rule.title for item in snapshot.criteria},
+        facts=facts,
     )
     assessment = PolicyAssessment(
         policy_id=snapshot.id,
@@ -827,78 +822,6 @@ def _benefit_summary(
     if closed:
         parts.append("该政策当前已关闭，以上待遇仅供历史核对。")
     return "".join(parts)
-
-
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-
-
-def _polish_benefit_summary(
-    llm,
-    summary: str | None,
-    *,
-    policy_id: UUID,
-    version: str,
-) -> str | None:
-    """可选模型润色：只允许改写措辞，数字必须来自确定性摘要，否则回退。"""
-
-    if summary is None or llm is None or getattr(llm, "mode", "fixture") != "deepseek":
-        return summary
-    try:
-        result = llm.complete(
-            system=(
-                "你是企业政策核对助手。请把给定的待遇总结改写得更通顺，"
-                "只能使用原文中的事实与数字，不得新增金额、待遇或承诺，"
-                "结尾必须保留「以申报审核结果为准」。只输出改写后的中文。"
-            ),
-            user=summary,
-            max_tokens=260,
-        )
-    except Exception:  # noqa: BLE001 - 模型失败回退确定性摘要
-        _log_model_call(
-            purpose="benefit_summary",
-            usage=None,
-            usage_unknown=True,
-            policy_id=policy_id,
-            version=version,
-        )
-        return summary
-    _log_model_call(
-        purpose="benefit_summary",
-        usage=result,
-        policy_id=policy_id,
-        version=version,
-    )
-    text = (getattr(result, "text", "") or "").strip()
-    if not text or len(text) > 600:
-        return summary
-    if "以申报审核结果为准" not in text:
-        return summary
-    allowed = set(_NUMBER.findall(summary))
-    if any(number not in allowed for number in _NUMBER.findall(text)):
-        return summary
-
-    titles = re.findall(r"「([^」]+)」", summary)
-    if set(re.findall(r"「([^」]+)」", text)) != set(titles):
-        return summary
-
-    def status_near(source: str, title: str) -> str | None:
-        position = source.find(f"「{title}」")
-        if position < 0:
-            return None
-        window = source[max(0, position - 24) : position + 120]
-        if "可按规定申请" in window:
-            return "matched"
-        if "不能申请" in window or "未满足" in window:
-            return "not_matched"
-        if "不完整" in window:
-            return "insufficient"
-        if "人工复核" in window or "人工核对" in window:
-            return "conflict"
-        return None
-
-    if any(status_near(text, title) != status_near(summary, title) for title in titles):
-        return summary
-    return text
 
 
 def _calculation(payload: dict | None) -> Calculation | None:

@@ -90,56 +90,25 @@ def test_an_outcome_without_conditions_is_not_matched():
     assert _status({}, []) == "insufficient_evidence"
 
 
-def test_benefit_model_polish_accepts_only_known_numbers():
-    from types import SimpleNamespace
+def test_a_closed_policy_keeps_the_closed_notice_in_the_summary():
+    from app.agents.orchestrator import _benefit_summary
+    from app.schemas import OutcomeAssessment
 
-    from app.agents.orchestrator import _polish_benefit_summary
-
-    summary = "可按规定申请「所得税优惠」，测算约 400000.00 元；以申报审核结果为准。"
-
-    class Llm:
-        mode = "deepseek"
-
-        def __init__(self, text):
-            self.text = text
-
-        def complete(self, *, system, user, max_tokens):
-            return SimpleNamespace(text=self.text, model="fake", prompt_tokens=1, completion_tokens=1, elapsed_ms=1, usage_known=True)
-
-    accepted = "企业可按规定申请「所得税优惠」，测算约 400000.00 元，以申报审核结果为准。"
-    assert (
-        _polish_benefit_summary(Llm(accepted), summary, policy_id=uuid4(), version="v1")
-        == accepted
+    item = OutcomeAssessment(
+        outcome_id=uuid4(),
+        title="演示待遇",
+        description="演示",
+        outcome_type="other",
+        status="matched",
+        relationship="unspecified",
+        conditions=[],
+        fact_refs=[],
+        missing=[],
+        evidence_refs=[],
     )
 
-    invented = "企业可按规定申请「所得税优惠」，预计获得 900000.00 元，以申报审核结果为准。"
-    assert (
-        _polish_benefit_summary(Llm(invented), summary, policy_id=uuid4(), version="v1")
-        == summary
-    )
+    summary = _benefit_summary([item], closed=True)
 
-
-def test_benefit_polish_cannot_flip_a_negative_conclusion():
-    from types import SimpleNamespace
-
-    from app.agents.orchestrator import _polish_benefit_summary
-
-    summary = "「低档待遇」：部分条件未满足，暂不能申请。"
-
-    class Llm:
-        mode = "deepseek"
-
-        def complete(self, *, system, user, max_tokens):
-            return SimpleNamespace(
-                text="「低档待遇」：全部条件已满足，可申请不存在的奖励，以申报审核结果为准。",
-                model="fake",
-                prompt_tokens=1,
-                completion_tokens=1,
-                elapsed_ms=1,
-                usage_known=True,
-            )
-
-    assert (
-        _polish_benefit_summary(Llm(), summary, policy_id=uuid4(), version="v1")
-        == summary
-    )
+    assert summary is not None
+    assert "已关闭" in summary
+    assert "仅供历史核对" in summary
