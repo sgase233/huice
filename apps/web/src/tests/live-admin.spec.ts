@@ -58,11 +58,10 @@ test('隔离后端：导入、抽取、编辑和发布合成政策', async ({ pa
   const detailResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/policies/${policyId}`));
   await policy.getByRole('button', { name: '查看详情' }).click();
   await testInfo.attach('合成政策详情响应', { body: JSON.stringify(await (await detailResponse).json(), null, 2), contentType: 'application/json' });
-  await page.getByText('查看资格逻辑结构').first().click();
-  await expect(page.getByText('以下为该条款的规则结构；服务未提供各节点的独立判断结果。').first()).toBeVisible();
+  await expect(page.getByText('以下为该条款的规则结构；节点判断结果暂未提供。').first()).toBeVisible();
   await expect(page.locator('.expression-tree').first()).toContainText('事实比较');
   await page.locator('.expression-tree').first().screenshot({ path: testInfo.outputPath('expression-tree.png') });
-  await expect(page.getByRole('button', { name: '处理轨迹' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '处理轨迹' })).toBeVisible();
   await page.getByRole('button', { name: '政策审核' }).click();
   await page.getByLabel('已有政策 ID（新政策留空）').fill(policyId);
   await page.getByLabel('版本', { exact: true }).fill(`v${Date.now()}-new`);

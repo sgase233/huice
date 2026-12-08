@@ -1,12 +1,31 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiRequestError, invalidateRequests, setCsrfToken, validExpression } from '../api/client';
+import { api, ApiRequestError, invalidateRequests, setCsrfToken, validExpression, setWorkbenchChannel, setWorkbenchObserver } from '../api/client';
 
-afterEach(() => { vi.unstubAllGlobals(); setCsrfToken(null); });
+afterEach(() => { vi.unstubAllGlobals(); setCsrfToken(null); setWorkbenchChannel(null); setWorkbenchObserver(null); });
 
 const response = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'X-Trace-Id': 'trace-1', ...extra } });
 
 describe('HTTP contract boundary', () => {
+  it('binds only supported writes to the ready event channel and preserves existing headers', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(response({ id: 'enterprise', facts: [] })));
+    vi.stubGlobal('fetch', fetcher);
+    const start = vi.fn(); const finish = vi.fn();
+    setWorkbenchChannel('11111111-1111-4111-8111-111111111111');
+    setWorkbenchObserver({ start, finish });
+    await api.updateFact('enterprise', 'industry', { value: 'C', unit: 'code', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, source: 'user_input' }, '"etag"');
+    const headers = fetcher.mock.calls[0][1].headers as Headers;
+    expect(headers.get('X-Workbench-Channel')).toBe('11111111-1111-4111-8111-111111111111');
+    expect(headers.get('X-Operation-Id')).toBe(start.mock.calls[0][0]);
+    expect(start.mock.calls[0][1]).toBe('profile-save');
+    expect(headers.get('If-Match')).toBe('"etag"');
+    expect(finish).toHaveBeenCalledWith(start.mock.calls[0][0], true);
+    setWorkbenchChannel(null);
+    await api.updateFact('enterprise', 'industry', { value: 'C', unit: 'code', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, source: 'user_input' }, '"etag"');
+    expect((fetcher.mock.calls[1][1].headers as Headers).has('X-Workbench-Channel')).toBe(false);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an enterprise different from the requested identity', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ id: 'other', facts: [] })));
     await expect(api.getEnterprise('expected')).rejects.toThrow('返回的企业与请求不一致');
@@ -164,6 +183,21 @@ describe('HTTP contract boundary', () => {
     vi.stubGlobal('fetch', fetcher);
     await expect(api.getPolicy('p')).rejects.toThrow('政策详情字段缺失');
     await expect(api.getPolicy('p')).rejects.toThrow('政策条件或引用无效');
+  });
+
+  it('rejects malformed or duplicate outcome data before rendering', async () => {
+    const outcome = { outcomeId: 'o', title: '待遇', description: '说明', outcomeType: 'funding', when: { all: ['c'], any: [], none: [] }, sourceSpans: [] };
+    const policy = { id: 'p', title: '政策', version: 'v1', status: 'published', criteria: [] };
+    const result = { outcomeId: 'o', status: 'matched', conditions: [], missing: [] };
+    const assessment = { policyId: 'p', result: 'satisfied', validity: 'current', criteriaResults: [], missingFacts: [], staleReasons: [], warnings: [] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ ...policy, outcomes: [{ ...outcome, benefitBase: 'invalid' }] }))
+      .mockResolvedValueOnce(response({ ...policy, outcomes: [outcome, outcome] }))
+      .mockResolvedValueOnce(response({ id: 'r', policyVersionMap: {}, assessments: [{ ...assessment, outcomes: [{ ...result, status: 'unknown' }] }] }))
+      .mockResolvedValueOnce(response({ id: 'r', policyVersionMap: {}, assessments: [{ ...assessment, outcomes: [result, result] }] })));
+    await expect(api.getPolicy('p')).rejects.toThrow('政策待遇无效');
+    await expect(api.getPolicy('p')).rejects.toThrow('政策待遇无效');
+    await expect(api.getRun('r')).rejects.toThrow('待遇判断无效');
+    await expect(api.getRun('r')).rejects.toThrow('待遇判断无效');
   });
 
   it('rejects unknown policy status rather than treating it as open', async () => {
