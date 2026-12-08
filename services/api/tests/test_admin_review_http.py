@@ -214,6 +214,38 @@ def test_an_idempotent_replay_does_not_emit_an_extraction_stage(
     assert replayed_events == []
 
 
+def test_save_and_publish_carry_policy_outcomes(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "研发加计扣除",
+        "description": "符合条件的研发支出可按规定加计扣除",
+        "outcomeType": "tax_benefit",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": criterion["sourceSpans"],
+        "reviewFinding": "none",
+    }
+
+    saved = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert [item["outcomeId"] for item in body["outcomes"]] == [outcome["outcomeId"]]
+    assert body["outcomes"][0]["validationStatus"] == "passed"
+
+    published = client.post(
+        f"/api/v1/admin/policies/{draft.id}/publish",
+        headers=headers(auth, body["draft"]["revision"]),
+        json={"version": draft.version, "reviewConfirmed": True},
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["outcomes"][0]["title"] == "研发加计扣除"
+
+
 def test_extract_records_the_extraction_step_for_the_trace(client, auth, repository):
     draft = seed_draft(repository)
     body = client.post(
@@ -1067,3 +1099,97 @@ def test_conflict_requires_two_sources_before_publish(client, auth, repository, 
         assert "CONFLICT_NEEDS_TWO_SPANS" in {item["code"] for item in body["validationFindings"]}
     else:
         assert body["criteria"][0]["validationStatus"] == "passed"
+
+
+def test_outcome_source_span_must_match_the_policy_source(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    forged = {
+        **criterion["sourceSpans"][0],
+        "quote": "这是一段政策原文里不存在的伪造引文。",
+        "textHash": quote_hash("这是一段政策原文里不存在的伪造引文。"),
+        "sourceUrl": "https://example.com/forged",
+    }
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "伪造待遇",
+        "description": "伪造来源的待遇",
+        "outcomeType": "other",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": [forged],
+        "reviewFinding": "none",
+    }
+
+    response = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OUTCOME_SOURCE_INVALID"
+
+
+def test_outcome_ratio_must_be_between_zero_and_one(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "异常比例",
+        "description": "比例超出范围",
+        "outcomeType": "funding",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": criterion["sourceSpans"],
+        "reviewFinding": "none",
+        "benefitRatio": "9",
+        "benefitBase": "taxableIncome",
+    }
+
+    response = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OUTCOME_RATIO_INVALID"
+
+
+def test_changed_criterion_requires_outcome_revalidation(client, auth, repository):
+    draft = seed_draft(repository)
+    criterion = criterion_payload(draft)
+    outcome = {
+        "outcomeId": str(uuid4()),
+        "title": "研发加计扣除",
+        "description": "符合条件的研发支出可按规定加计扣除",
+        "outcomeType": "tax_benefit",
+        "when": {"all": [criterion["id"]], "any": [], "none": []},
+        "sourceSpans": criterion["sourceSpans"],
+        "reviewFinding": "none",
+    }
+    first = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, draft.revision),
+        json={"version": draft.version, "criteria": [criterion], "outcomes": [outcome]},
+    )
+    assert first.status_code == 200, first.text
+
+    changed = criterion_payload(
+        draft,
+        expression={**THRESHOLD_EXPRESSION, "value": "5000000"},
+    )
+    changed["id"] = criterion["id"]
+    rejected = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, first.json()["draft"]["revision"]),
+        json={"version": draft.version, "criteria": [changed]},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["code"] == "OUTCOME_REVALIDATION_REQUIRED"
+
+    confirmed = client.put(
+        f"/api/v1/admin/policies/{draft.id}/criteria",
+        headers=headers(auth, first.json()["draft"]["revision"]),
+        json={"version": draft.version, "criteria": [changed], "outcomes": [outcome]},
+    )
+    assert confirmed.status_code == 200, confirmed.text

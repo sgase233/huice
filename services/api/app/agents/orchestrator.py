@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Sequence
 from uuid import UUID, uuid4
 
@@ -34,6 +34,8 @@ from ..schemas import (
     EvidenceRef,
     FactRef,
     NextQuestion,
+    OutcomeAssessment,
+    OutcomeConditionResult,
     Period,
     PolicyAssessment,
     Preparation,
@@ -195,6 +197,7 @@ def assess(
                         period=period,
                         known_refs=known_refs,
                         now=created_at,
+                        facts=facts,
                     )
                 except Exception:
                     if workbench is not None:
@@ -251,9 +254,18 @@ def assess(
                 assessments=assessments,
             )
 
+            dependencies: dict[UUID, list[tuple[str, date, date]]] = {}
+            for evaluation, assessment in zip(evaluations, assessments):
+                refs = list(evaluation.dependencies)
+                for outcome in assessment.outcomes:
+                    for ref in outcome.fact_refs:
+                        key = (ref.key, ref.period.start_date, ref.period.end_date)
+                        if key not in refs:
+                            refs.append(key)
+                dependencies[evaluation.policy_id] = refs
             session.succeed(
                 run=run,
-                dependencies={item.policy_id: item.dependencies for item in evaluations},
+                dependencies=dependencies,
                 trace_steps=trace.steps,
                 trace_id=context.trace_id,
                 policy_version_ids={item.id: item.version_id for item in snapshots},
@@ -425,6 +437,7 @@ def _policy_assessment(
     period: tuple[date, date],
     known_refs: set[tuple[str, date, date]],
     now: datetime,
+    facts: rules.FactTable | None = None,
 ) -> tuple[PolicyAssessment, LlmResult | None, Explanation | None]:
     """返回契约里的单政策判断、解释阶段的模型用量（未调模型为 ``None``），
     以及调用失败时的解释结果（成功或未调模型为 ``None``）。"""
@@ -461,6 +474,33 @@ def _policy_assessment(
         snapshot=snapshot, period=period, known_refs=known_refs
     )
 
+    outcome_items = [
+        _outcome_assessment(
+            snapshot, outcome, evaluation, facts=facts, period=period
+        )
+        for outcome in snapshot.outcomes
+    ]
+    # 互斥组：同一组里多个出口同时满足时，不能都展示成可申请，统一转人工核对。
+    mutex_groups: dict[str, list[int]] = {}
+    for index, outcome in enumerate(snapshot.outcomes):
+        if outcome.relationship == "exclusive" and outcome_items[index].status == "matched":
+            mutex_groups.setdefault(outcome.mutex_group or "", []).append(index)
+    for indices in mutex_groups.values():
+        if len(indices) > 1:
+            for index in indices:
+                outcome_items[index] = outcome_items[index].model_copy(
+                    update={
+                        "status": "conflict",
+                        "note": "同一互斥组有多个待遇同时满足，请按申报口径人工核对。",
+                    }
+                )
+    # 首版不做模型润色：资格状态、金额性质与限定必须保持确定性文本。
+    benefit_summary = _benefit_summary(
+        outcome_items,
+        closed=snapshot.closed,
+        criterion_titles={item.rule.id: item.rule.title for item in snapshot.criteria},
+        facts=facts,
+    )
     assessment = PolicyAssessment(
         policy_id=snapshot.id,
         result=evaluation.result,
@@ -477,6 +517,8 @@ def _policy_assessment(
             deadline=snapshot.window_closes_at,
             items=items,
         ),
+        outcomes=outcome_items,
+        benefit_summary=benefit_summary,
         explanation=explanation.text,
         explanation_mode=explanation.mode,
         # 「待补齐」只在真的一条材料都没有时说；有清单还挂这句话会让人以为清单是空的
@@ -609,6 +651,244 @@ def _criterion_result(
         evidence_refs=evidence,
         calculation=_calculation(criterion.calculation),
     )
+
+
+def _blocking_details(
+    when, results
+) -> tuple[list[UUID], list[UUID], list[UUID]]:
+    """返回 (未满足, 资料不足, 已触发的禁止情形)；三种措辞不能混用。"""
+
+    by_id = {item.criterion_id: item.result for item in results}
+    missed: list[UUID] = []
+    insufficient: list[UUID] = []
+    forbidden: list[UUID] = []
+
+    def result_of(criterion_id) -> str:
+        return by_id.get(criterion_id, rules.INSUFFICIENT)
+
+    def classify(criterion_id) -> None:
+        outcome = result_of(criterion_id)
+        if outcome == rules.NOT_SATISFIED:
+            missed.append(criterion_id)
+        elif outcome == rules.INSUFFICIENT:
+            insufficient.append(criterion_id)
+
+    for criterion_id in when.all:
+        classify(criterion_id)
+    any_ids = list(when.any)
+    if any_ids and not any(result_of(item) == rules.SATISFIED for item in any_ids):
+        for criterion_id in any_ids:
+            classify(criterion_id)
+    for criterion_id in when.none:
+        outcome = result_of(criterion_id)
+        if outcome == rules.SATISFIED:
+            forbidden.append(criterion_id)
+        elif outcome == rules.INSUFFICIENT:
+            insufficient.append(criterion_id)
+    return (
+        list(dict.fromkeys(missed)),
+        list(dict.fromkeys(insufficient)),
+        list(dict.fromkeys(forbidden)),
+    )
+
+
+def _blocking_criterion_ids(when, results) -> list[UUID]:
+    missed, insufficient, forbidden = _blocking_details(when, results)
+    return [*missed, *insufficient, *forbidden]
+
+
+def _outcome_assessment(
+    snapshot: PolicySnapshot,
+    outcome,
+    evaluation: rules.PolicyEvaluation,
+    *,
+    facts: rules.FactTable | None = None,
+    period: tuple[date, date] | None = None,
+) -> OutcomeAssessment:
+    """把一条已审核待遇出口按本次条款结果求值，并带上可追溯依据与可选测算。"""
+
+    outcome_eval = rules.evaluate_outcome(
+        outcome_id=outcome.outcome_id,
+        when=outcome.when.model_dump(),
+        criterion_results=evaluation.criteria,
+    )
+    by_id = {item.criterion_id: item for item in evaluation.criteria}
+    conditions: list[OutcomeConditionResult] = []
+    fact_refs: list[FactRef] = []
+    missing: list[FactRef] = []
+    for criterion_id in outcome_eval.criterion_ids:
+        item = by_id.get(criterion_id)
+        if item is None:
+            continue
+        conditions.append(
+            OutcomeConditionResult(criterion_id=criterion_id, result=item.result)
+        )
+        for ref in item.fact_refs:
+            wire = FactRef(key=ref[0], period=_period(ref))
+            if wire not in fact_refs:
+                fact_refs.append(wire)
+        for ref in item.missing:
+            wire = FactRef(key=ref[0], period=_period(ref))
+            if wire not in missing:
+                missing.append(wire)
+    if outcome.benefit_base is not None and period is not None:
+        base_ref = (outcome.benefit_base, period[0], period[1])
+        wire = FactRef(key=base_ref[0], period=_period(base_ref))
+        if wire not in fact_refs:
+            fact_refs.append(wire)
+        base_fact = facts.get(base_ref[0], base_ref[1], base_ref[2]) if facts else None
+        if (base_fact is None or not base_fact.known) and wire not in missing:
+            missing.append(wire)
+    evidence = [
+        EvidenceRef(
+            policy_id=snapshot.id,
+            source_id=span.source_id,
+            source_url=span.source_url,
+            source_version=span.source_version,
+            page=span.page,
+            section=span.section,
+            quote=span.quote,
+            text_hash=span.text_hash,
+        )
+        for span in outcome.source_spans
+    ]
+    note = None
+    if outcome_eval.status == "not_matched":
+        missed, insufficient, forbidden = _blocking_details(
+            outcome.when, evaluation.criteria
+        )
+        titles = {item.rule.id: item.rule.title for item in snapshot.criteria}
+        pieces: list[str] = []
+        if missed:
+            pieces.append(
+                "未满足：" + "、".join(titles.get(item, str(item)) for item in missed)
+            )
+        if insufficient:
+            pieces.append(
+                "还缺资料："
+                + "、".join(titles.get(item, str(item)) for item in insufficient)
+            )
+        if forbidden:
+            pieces.append(
+                "已触发禁止条件："
+                + "、".join(titles.get(item, str(item)) for item in forbidden)
+            )
+        if pieces:
+            note = "；".join(pieces) + "。"
+    policy_cap = str(outcome.benefit_cap) if outcome.benefit_cap is not None else None
+    policy_amount = None
+    estimated_amount = None
+    estimate_note = None
+    if outcome.benefit_ratio is not None and outcome.benefit_base is not None:
+        estimate_note = "缺少基数事实或事实无效，暂无法测算。"
+        if facts is not None and period is not None:
+            fact = facts.get(outcome.benefit_base, period[0], period[1])
+            if fact is not None and fact.known and isinstance(fact.value, Decimal):
+                try:
+                    amount = fact.value * Decimal(str(outcome.benefit_ratio))
+                    if outcome.benefit_cap is not None:
+                        amount = min(amount, Decimal(str(outcome.benefit_cap)))
+                    estimated_amount = format(amount.quantize(Decimal("0.01")), "f")
+                    estimate_note = "按政策比例与本次企业事实测算，仅供参考，不代表实际到账。"
+                except (InvalidOperation, ValueError):
+                    estimate_note = "测算参数不合法，暂无法测算。"
+    elif outcome.benefit_amount is not None:
+        policy_amount = str(outcome.benefit_amount)
+        estimate_note = "政策写明的标准金额或上限，不是企业实际可得金额。"
+    return OutcomeAssessment(
+        outcome_id=outcome.outcome_id,
+        title=outcome.title,
+        description=outcome.description,
+        outcome_type=outcome.outcome_type,
+        status=outcome_eval.status,
+        relationship=outcome.relationship,
+        note=note,
+        conditions=conditions,
+        fact_refs=fact_refs,
+        missing=missing,
+        evidence_refs=evidence,
+        policy_amount=policy_amount,
+        policy_cap=policy_cap,
+        estimated_amount=estimated_amount,
+        estimate_note=estimate_note,
+    )
+
+
+def _benefit_summary(
+    outcomes: Sequence[OutcomeAssessment],
+    *,
+    closed: bool,
+    criterion_titles: dict[UUID, str] | None = None,
+    facts: rules.FactTable | None = None,
+) -> str | None:
+    """确定性收益总结：说明本次已满足/未满足/缺失的条件与依据事实。"""
+
+    if not outcomes:
+        return None
+    titles = criterion_titles or {}
+
+    def names(criterion_ids) -> str:
+        return "、".join(titles.get(item, str(item)) for item in criterion_ids)
+
+    def evidence_text(item: OutcomeAssessment) -> str:
+        if facts is None:
+            return ""
+        values: list[str] = []
+        for ref in item.fact_refs:
+            fact = facts.get(ref.key, ref.period.start_date, ref.period.end_date)
+            if fact is None or not fact.known:
+                continue
+            values.append(
+                f"{ref.key}={fact.value}（{ref.period.start_date.isoformat()}~"
+                f"{ref.period.end_date.isoformat()}）"
+            )
+        return f"依据事实：{'、'.join(values)}。" if values else ""
+
+    parts: list[str] = []
+    for item in outcomes:
+        missing_hint = (
+            "还需补充：" + names([ref.key for ref in item.missing]) + "。"
+            if item.missing
+            else ""
+        )
+        if item.status == "matched":
+            relationship = {
+                "stackable": "（政策说明可叠加）",
+                "exclusive": "（互斥待遇，需按申报口径择一）",
+            }.get(item.relationship, "")
+            satisfied = [cond.criterion_id for cond in item.conditions if cond.result == "satisfied"]
+            text = (
+                (f"已满足「{names(satisfied)}」的条件，" if satisfied else "")
+                + f"可按规定申请「{item.title}」{relationship}；"
+                + "是否享受以申报审核结果为准。"
+            )
+            if item.policy_amount is not None:
+                text += (
+                    f"政策写明的标准或上限为 {item.policy_amount} 元，"
+                    "不是企业实际可得金额。"
+                )
+            if item.policy_cap is not None:
+                text += f"政策写明的上限为 {item.policy_cap} 元，不是企业实际可得金额。"
+            if item.estimated_amount is not None:
+                text += (
+                    f"按本次企业事实测算约 {item.estimated_amount} 元，"
+                    f"{item.estimate_note or '仅供参考，不代表实际到账。'}"
+                )
+            text += evidence_text(item)
+            parts.append(text)
+        elif item.status == "not_matched":
+            parts.append(f"「{item.title}」：{item.note or '部分条件未满足。'}暂不能申请。")
+        elif item.status == "insufficient_evidence":
+            parts.append(
+                f"「{item.title}」：所需条件信息还不完整，"
+                + missing_hint
+                + "补齐后可重新判断。"
+            )
+        else:
+            parts.append(f"「{item.title}」：{item.note or '相关条款需人工复核。'}")
+    if closed:
+        parts.append("该政策当前已关闭，以上待遇仅供历史核对。")
+    return "".join(parts)
 
 
 def _calculation(payload: dict | None) -> Calculation | None:

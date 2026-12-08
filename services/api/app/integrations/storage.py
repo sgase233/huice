@@ -55,6 +55,7 @@ from ..schemas import (
     PolicyDraftList,
     PolicyImportMetadata,
     PolicyList,
+    PolicyOutcome,
     PolicySummary,
     PreparationTemplate,
     RunSummary,
@@ -836,6 +837,7 @@ class PolicyRepository:
         expected_revision: UUID | None,
         criteria: Sequence["CriterionRecord"],
         findings: Sequence["FindingRecord"],
+        outcomes: Sequence[dict[str, Any]] | None = None,
         status: str,
         trace_id: str,
         started_at: datetime | None = None,
@@ -881,6 +883,12 @@ class PolicyRepository:
             )
             for criterion in criteria:
                 self._execute(conn, _INSERT_CRITERION, criterion.to_params(row["id"]))
+            if outcomes is not None:
+                self._execute(
+                    conn,
+                    "UPDATE policy_version SET outcomes = %(outcomes)s WHERE id = %(id)s",
+                    {"outcomes": Jsonb(list(outcomes)), "id": row["id"]},
+                )
             for ordinal, finding in enumerate([*findings, *preserved]):
                 self._execute(
                     conn,
@@ -1692,6 +1700,11 @@ class PolicyRepository:
                             spans=tuple(item.source_spans),
                         )
                         for item in criteria
+                    ),
+                    outcomes=tuple(
+                        item
+                        for item in _outcomes_of(row.get("outcomes"))
+                        if item.validation_status == "passed"
                     ),
                     materials=materials.get(policy_id, ()),
                     closed=row["status"] == "closed",
@@ -2567,6 +2580,7 @@ class PolicyRepository:
             official_entry_url=draft.official_entry_url,
             sources=sources,
             criteria=criteria,
+            outcomes=draft.outcomes,
             preparation_template=_preparation_template(draft),
             date_provenance=draft.date_provenance,
         )
@@ -2913,6 +2927,7 @@ def _draft_from_row(
         revision=row["revision"],
         sources=sources,
         criteria=criteria,
+        outcomes=_outcomes_of(row.get("outcomes")),
         validation_findings=findings,
         date_provenance=date_provenance,
     )
@@ -2927,6 +2942,14 @@ def _period_of(start: Any, end: Any) -> tuple[date, date] | None:
 
     first, second = _as_date(start), _as_date(end)
     return (first, second) if first is not None and second is not None else None
+
+
+def _outcomes_of(value: Any) -> list[PolicyOutcome]:
+    try:
+        return [PolicyOutcome.model_validate(item) for item in _list_of(value)]
+    except Exception:  # noqa: BLE001 - 历史脏数据按「没有待遇」处理，不阻断读取
+        logger.warning("政策待遇出口的 jsonb 无法解析，按空列表处理", exc_info=True)
+        return []
 
 
 def _list_of(value: Any) -> list[dict[str, Any]]:

@@ -569,6 +569,72 @@ def test_a_non_retryable_failure_is_recorded_as_fatal(repo, database_url_schema)
     assert "用量未知" not in summary
 
 
+def test_policy_outcomes_round_trip_through_storage(repo, database_url_schema):
+    import hashlib
+
+    from app.integrations.storage import CriterionRecord
+
+    draft = create(repo)
+    source_row = draft.sources[0]
+    quote = "符合条件的研发支出可以加计扣除。"
+    span = {
+        "sourceId": str(source_row.id),
+        "sourceUrl": source_row.source_url,
+        "sourceVersion": draft.version,
+        "page": None,
+        "section": "第一条",
+        "quote": quote,
+        "textHash": hashlib.sha256(quote.encode("utf-8")).hexdigest(),
+    }
+    criterion_id = uuid4()
+    outcome_id = uuid4()
+    criterion = CriterionRecord(
+        id=criterion_id,
+        title="研发支出",
+        expression={
+            "op": "compare",
+            "factKey": "rdExpense",
+            "period": "assessment",
+            "comparator": "gte",
+            "value": "1000000.00",
+            "unit": "CNY",
+        },
+        spans=[span],
+        review_finding="none",
+        validation_status="passed",
+    )
+    outcome = {
+        "outcomeId": str(outcome_id),
+        "title": "加计扣除",
+        "description": "可按规定加计扣除",
+        "outcomeType": "tax_benefit",
+        "when": {"all": [str(criterion_id)], "any": [], "none": []},
+        "sourceSpans": [span],
+        "reviewFinding": "none",
+        "validationStatus": "passed",
+    }
+
+    repo.save_criteria(
+        policy_id=draft.id,
+        version=draft.version,
+        expected_revision=draft.revision,
+        criteria=[criterion],
+        findings=[],
+        outcomes=[outcome],
+        status="pending_review",
+        trace_id=str(uuid4()),
+    )
+
+    saved = repo.get_version_for_edit(draft.id, draft.version)
+    [stored] = saved.outcomes
+    assert stored.outcome_id == outcome_id
+    assert stored.when.all == [criterion_id]
+    assert query_one(
+        database_url_schema,
+        "SELECT jsonb_array_length(outcomes) FROM policy_version",
+    )[0] == 1
+
+
 def test_a_stale_revision_fails_before_any_trace_row_is_written(repo, database_url_schema):
     draft = create(repo)
     first_trace = str(uuid4())

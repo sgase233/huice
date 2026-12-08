@@ -119,6 +119,43 @@ class Criterion(WireModel):
     validation_status: ValidationStatus
 
 
+OutcomeType = Literal["tax_benefit", "funding", "other"]
+
+
+class OutcomeWhen(WireModel):
+    """待遇出口的条件组合；引用同一政策版本的 criterionId。"""
+
+    all: list[UUID]
+    any: list[UUID]
+    none: list[UUID]
+
+
+OutcomeRelationship = Literal["unspecified", "exclusive", "stackable"]
+
+
+class OutcomeDraft(WireModel):
+    outcome_id: UUID
+    title: NonEmptyStr
+    description: NonEmptyStr
+    outcome_type: OutcomeType
+    when: OutcomeWhen
+    source_spans: list[SourceSpan] = Field(min_length=1)
+    review_finding: ReviewFinding
+    relationship: OutcomeRelationship = "unspecified"
+    mutex_group: NonEmptyStr | None = None
+    #: 政策原文写明的标准金额/上限（人民币十进制字符串）；不是企业实际可得金额。
+    benefit_amount: NonEmptyStr | None = None
+    #: 比例（0–1），按 benefit_base 事实测算；仅用于展示，不承诺到账。
+    benefit_ratio: NonEmptyStr | None = None
+    benefit_base: NonEmptyStr | None = None
+    benefit_cap: NonEmptyStr | None = None
+    benefit_note: NonEmptyStr | None = None
+
+
+class PolicyOutcome(OutcomeDraft):
+    validation_status: ValidationStatus
+
+
 class ValidationFinding(WireModel):
     criterion_id: UUID | None
     code: str
@@ -145,6 +182,9 @@ class PolicyDraft(WireModel):
     revision: UUID
     sources: list[SourceDocument]
     criteria: list[Criterion]
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     validation_findings: list[ValidationFinding]
     #: 旁表没有记录时省略该字段；有记录才带上（见 DateProvenance）。
     date_provenance: DateProvenance | None = Field(
@@ -198,11 +238,16 @@ class ExtractionResult(WireModel):
 class SaveCriteriaInput(WireModel):
     version: NonEmptyStr
     criteria: list[CriterionDraft] = Field(min_length=1)
+    #: 缺省（null）表示「本次不修改待遇」；显式空数组表示清空。
+    outcomes: list[OutcomeDraft] | None = None
 
 
 class SaveCriteriaResult(WireModel):
     draft: PolicyDraft
     criteria: list[Criterion]
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     validation_findings: list[ValidationFinding]
 
 
@@ -243,6 +288,9 @@ class PolicyDetail(WireModel):
     official_entry_url: str
     sources: list[SourceDocument] = Field(min_length=1)
     criteria: list[Criterion] = Field(min_length=1)
+    outcomes: list[PolicyOutcome] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     preparation_template: PreparationTemplate
     date_provenance: DateProvenance | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -538,6 +586,35 @@ class Preparation(WireModel):
     items: list[PreparationItem]
 
 
+OutcomeStatus = Literal["matched", "not_matched", "insufficient_evidence", "conflict"]
+
+
+class OutcomeConditionResult(WireModel):
+    criterion_id: UUID
+    result: AssessmentResult
+
+
+class OutcomeAssessment(WireModel):
+    outcome_id: UUID
+    title: NonEmptyStr
+    description: NonEmptyStr
+    outcome_type: OutcomeType
+    status: OutcomeStatus
+    relationship: OutcomeRelationship = "unspecified"
+    note: NonEmptyStr | None = None
+    conditions: list[OutcomeConditionResult]
+    fact_refs: list[FactRef]
+    missing: list[FactRef]
+    evidence_refs: list[EvidenceRef]
+    #: 政策原文写明的标准/上限，不是企业实际可得。
+    policy_amount: NonEmptyStr | None = None
+    #: 政策写明的上限；单独出现时也要返回。
+    policy_cap: NonEmptyStr | None = None
+    #: 按企业事实与政策比例算出的估算值；仅参考。
+    estimated_amount: NonEmptyStr | None = None
+    estimate_note: NonEmptyStr | None = None
+
+
 class PolicyAssessment(WireModel):
     policy_id: UUID
     result: AssessmentResult
@@ -548,6 +625,12 @@ class PolicyAssessment(WireModel):
     next_question: NextQuestion | None
     valid_until: AwareDatetime | None
     preparation: Preparation
+    outcomes: list[OutcomeAssessment] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    benefit_summary: NonEmptyStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     explanation: NonEmptyStr
     explanation_mode: Literal["deepseek", "saved", "fixture"]
     warnings: list[str]
