@@ -598,3 +598,41 @@ def test_policy_cap_only_is_returned_and_summarised(client, repository):
     assert result["policyCap"] == "800000.00"
     assert result["estimatedAmount"] is None
     assert "上限为 800000.00 元" in assessment["benefitSummary"]
+
+
+def test_summary_separates_missed_conditions_from_triggered_prohibitions(client, repository):
+    from uuid import uuid4
+
+    from app.schemas import PolicyOutcome
+
+    policy = published_draft(expressions=[INCOME_GATE, INDUSTRY_GATE, INDUSTRY_GATE])
+    first, second, third = policy.criteria
+    span = first.source_spans[0]
+    outcome = PolicyOutcome.model_validate(
+        {
+            "outcomeId": str(uuid4()),
+            "title": "混合组合待遇",
+            "description": "any 分支满足但仍触发禁止条件",
+            "outcomeType": "other",
+            "when": {
+                "all": [],
+                "any": [str(first.id), str(second.id)],
+                "none": [str(third.id)],
+            },
+            "sourceSpans": [span.model_dump(by_alias=True)],
+            "reviewFinding": "none",
+            "validationStatus": "passed",
+        }
+    )
+    policy = policy.model_copy(update={"outcomes": [outcome]})
+    repository.drafts.append(policy)
+    # 收入不满足 INCOME_GATE；行业 C39 满足 INDUSTRY_GATE。
+    enterprise = create_enterprise(client, income="1000000.00", industry="C39")
+
+    run = create_run(client, enterprise["id"], [str(policy.id)])
+
+    assessment = run["assessments"][0]
+    [result] = assessment["outcomes"]
+    assert result["status"] == "not_matched"
+    assert "已触发禁止条件：演示条件 3" in assessment["benefitSummary"]
+    assert "未满足：演示条件 3" not in assessment["benefitSummary"]

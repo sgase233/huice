@@ -653,25 +653,31 @@ def _criterion_result(
     )
 
 
-def _blocking_criterion_ids(when, results) -> list[UUID]:
-    """按 all/any/none 的实际作用找出真正挡住出口的条件。"""
+def _blocking_details(when, results) -> tuple[list[UUID], list[UUID]]:
+    """返回 (未满足的必要条件, 已触发的禁止情形)，两者不能混用措辞。"""
 
     by_id = {item.criterion_id: item.result for item in results}
-    blocking: list[UUID] = []
+    missed: list[UUID] = []
+    forbidden: list[UUID] = []
 
     def result_of(criterion_id) -> str:
         return by_id.get(criterion_id, rules.INSUFFICIENT)
 
     for criterion_id in when.all:
         if result_of(criterion_id) != rules.SATISFIED:
-            blocking.append(criterion_id)
+            missed.append(criterion_id)
     any_ids = list(when.any)
     if any_ids and not any(result_of(item) == rules.SATISFIED for item in any_ids):
-        blocking.extend(any_ids)
+        missed.extend(any_ids)
     for criterion_id in when.none:
         if result_of(criterion_id) == rules.SATISFIED:
-            blocking.append(criterion_id)
-    return list(dict.fromkeys(blocking))
+            forbidden.append(criterion_id)
+    return list(dict.fromkeys(missed)), list(dict.fromkeys(forbidden))
+
+
+def _blocking_criterion_ids(when, results) -> list[UUID]:
+    missed, forbidden = _blocking_details(when, results)
+    return [*missed, *forbidden]
 
 
 def _outcome_assessment(
@@ -731,12 +737,20 @@ def _outcome_assessment(
     ]
     note = None
     if outcome_eval.status == "not_matched":
-        blocking = _blocking_criterion_ids(outcome.when, evaluation.criteria)
+        missed, forbidden = _blocking_details(outcome.when, evaluation.criteria)
         titles = {item.rule.id: item.rule.title for item in snapshot.criteria}
-        if blocking:
-            note = "未满足：" + "、".join(
-                titles.get(item, str(item)) for item in blocking
-            ) + "。"
+        pieces: list[str] = []
+        if missed:
+            pieces.append(
+                "未满足：" + "、".join(titles.get(item, str(item)) for item in missed)
+            )
+        if forbidden:
+            pieces.append(
+                "已触发禁止条件："
+                + "、".join(titles.get(item, str(item)) for item in forbidden)
+            )
+        if pieces:
+            note = "；".join(pieces) + "。"
     policy_cap = str(outcome.benefit_cap) if outcome.benefit_cap is not None else None
     policy_amount = None
     estimated_amount = None
