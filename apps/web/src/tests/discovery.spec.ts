@@ -39,14 +39,17 @@ test('候选筛选切换清除旧游标并提示附件未解析', async ({ page 
   await expect(page.getByText('同一来源内容有版本变化', { exact: false })).toContainText('已有版本：v1');
   await page.screenshot({ path: 'test-results/discovery-mobile.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('dialog', { name: '政策候选' }).getByRole('button', { name: '关闭' }).click();
   await page.getByRole('button', { name: '切换深色模式' }).click();
+  await page.getByRole('button', { name: '读取候选' }).click();
+  await page.getByRole('button', { name: '候选一 · 待审核' }).click();
   await expect(page.getByText('附件未自动解析', { exact: false })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/discovery-mobile-dark.png', fullPage: true });
   await page.getByLabel('候选状态').selectOption('submitted');
   await expect(page.getByRole('button', { name: '加载更多候选' })).toBeDisabled();
   const requested = page.waitForRequest(r => r.url().includes('policy-candidates?status=submitted'));
-  await page.getByRole('button', { name: '读取候选' }).click();
+  await page.getByRole('dialog', { name: '政策候选' }).getByRole('button', { name: '应用筛选' }).click();
   expect(new URL((await requested).url()).searchParams.has('cursor')).toBe(false);
 });
 
@@ -182,4 +185,25 @@ test('深色发现弹窗可用 Escape 关闭并返回触发按钮', async ({ pag
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+
+test('候选弹窗拒绝放弃时保留未保存输入', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'r', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.route('**/api/v1/admin/policy-candidates**', route => new URL(route.request().url()).pathname.endsWith('/c1') ? route.fulfill({ headers: candidateHeaders, json: candidate }) : route.fulfill({ json: { items: [{ id: 'c1', title: '候选一', status: 'pending_review', attachmentCount: 0, unsupportedAttachmentCount: 0 }], nextCursor: null } }));
+  await page.goto('/#admin');
+  await page.getByRole('button', { name: '读取候选' }).click();
+  const dialog = page.getByRole('dialog', { name: '政策候选' });
+  await expect(dialog).toBeVisible();
+  expect((await dialog.boundingBox())!.width).toBeGreaterThan(560);
+  await dialog.getByRole('button', { name: '候选一 · 待审核' }).click();
+  const field = dialog.getByLabel('发布机关');
+  await field.fill('尚未保存的输入');
+  page.once('dialog', prompt => prompt.dismiss());
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(field).toHaveValue('尚未保存的输入');
+  page.once('dialog', prompt => prompt.accept());
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 });
