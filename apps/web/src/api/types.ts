@@ -205,13 +205,6 @@ export type Criterion = {
   expression: Expression;
   sourceSpans: Array<SourceSpan>;
   reviewFinding: "none" | "conflict";
-  relationship?: OutcomeRelationship;
-  mutexGroup?: (string) | (null);
-  benefitAmount?: (string) | (null);
-  benefitRatio?: (string) | (null);
-  benefitBase?: (FactKey) | (null);
-  benefitCap?: (string) | (null);
-  benefitNote?: (string) | (null);
   validationStatus: "pending" | "passed" | "failed";
 };
 
@@ -280,6 +273,7 @@ export type OutcomeAssessment = {
   missing: Array<FactRef>;
   evidenceRefs: Array<EvidenceRef>;
   policyAmount?: (string) | (null);
+  policyCap?: (string) | (null);
   estimatedAmount?: (string) | (null);
   estimateNote?: (string) | (null);
 };
