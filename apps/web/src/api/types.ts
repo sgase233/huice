@@ -208,6 +208,76 @@ export type Criterion = {
   validationStatus: "pending" | "passed" | "failed";
 };
 
+export type OutcomeType = "tax_benefit" | "funding" | "other";
+
+export type OutcomeRelationship = "unspecified" | "exclusive" | "stackable";
+
+export type OutcomeWhen = {
+  all: Array<UUID>;
+  any: Array<UUID>;
+  none: Array<UUID>;
+};
+
+export type OutcomeDraft = {
+  outcomeId: UUID;
+  title: string;
+  description: string;
+  outcomeType: OutcomeType;
+  when: OutcomeWhen;
+  sourceSpans: Array<SourceSpan>;
+  reviewFinding: "none" | "conflict";
+  relationship?: OutcomeRelationship;
+  mutexGroup?: (string) | (null);
+  benefitAmount?: (string) | (null);
+  benefitRatio?: (string) | (null);
+  benefitBase?: (FactKey) | (null);
+  benefitCap?: (string) | (null);
+  benefitNote?: (string) | (null);
+};
+
+export type PolicyOutcome = {
+  outcomeId: UUID;
+  title: string;
+  description: string;
+  outcomeType: OutcomeType;
+  when: OutcomeWhen;
+  sourceSpans: Array<SourceSpan>;
+  reviewFinding: "none" | "conflict";
+  relationship?: OutcomeRelationship;
+  mutexGroup?: (string) | (null);
+  benefitAmount?: (string) | (null);
+  benefitRatio?: (string) | (null);
+  benefitBase?: (FactKey) | (null);
+  benefitCap?: (string) | (null);
+  benefitNote?: (string) | (null);
+  validationStatus: "pending" | "passed" | "failed";
+};
+
+export type OutcomeStatus = "matched" | "not_matched" | "insufficient_evidence" | "conflict";
+
+export type OutcomeConditionResult = {
+  criterionId: UUID;
+  result: AssessmentResult;
+};
+
+export type OutcomeAssessment = {
+  outcomeId: UUID;
+  title: string;
+  description: string;
+  outcomeType: OutcomeType;
+  status: OutcomeStatus;
+  relationship?: OutcomeRelationship;
+  note?: (string) | (null);
+  conditions: Array<OutcomeConditionResult>;
+  factRefs: Array<FactRef>;
+  missing: Array<FactRef>;
+  evidenceRefs: Array<EvidenceRef>;
+  policyAmount?: (string) | (null);
+  policyCap?: (string) | (null);
+  estimatedAmount?: (string) | (null);
+  estimateNote?: (string) | (null);
+};
+
 export type ValidationFinding = {
   criterionId: (UUID) | (null);
   code: string;
@@ -296,6 +366,7 @@ export type PolicyDetail = {
   officialEntryUrl: OfficialUrl;
   sources: Array<SourceDocument>;
   criteria: Array<PublishedCriterion>;
+  outcomes?: Array<PolicyOutcome>;
   preparationTemplate: PreparationTemplate;
   dateProvenance?: (DateProvenance) | (null);
 };
@@ -319,6 +390,7 @@ export type PolicyDraft = {
   revision: UUID;
   sources: Array<SourceDocument>;
   criteria: Array<Criterion>;
+  outcomes?: Array<PolicyOutcome>;
   validationFindings: Array<ValidationFinding>;
   dateProvenance?: (DateProvenance) | (null);
 };
@@ -357,11 +429,13 @@ export type ExtractionResult = {
 export type SaveCriteriaInput = {
   version: string;
   criteria: Array<CriterionDraft>;
+  outcomes?: (Array<OutcomeDraft>) | (null);
 };
 
 export type SaveCriteriaResult = {
   draft: PolicyDraft;
   criteria: Array<Criterion>;
+  outcomes?: Array<PolicyOutcome>;
   validationFindings: Array<ValidationFinding>;
 };
 
@@ -416,6 +490,8 @@ export type PolicyAssessment = {
   nextQuestion: (NextQuestion) | (null);
   validUntil: (Timestamp) | (null);
   preparation: Preparation;
+  outcomes?: Array<OutcomeAssessment>;
+  benefitSummary?: (string) | (null);
   explanation: string;
   explanationMode: "deepseek" | "saved" | "fixture";
   warnings: Array<string>;

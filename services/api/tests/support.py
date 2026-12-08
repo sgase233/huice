@@ -31,6 +31,7 @@ from app.schemas import (
     PolicyDraft,
     PolicyDraftList,
     PolicyList,
+    PolicyOutcome,
     PolicySummary,
     PreparationTemplate,
     RunSummary,
@@ -203,6 +204,7 @@ class FakeRepository:
         expected_revision,
         criteria,
         findings,
+        outcomes=None,
         status,
         trace_id,
         started_at=None,
@@ -243,6 +245,11 @@ class FakeRepository:
                     )
                     for record in findings
                 ],
+                "outcomes": (
+                    [PolicyOutcome.model_validate(item) for item in outcomes]
+                    if outcomes is not None
+                    else draft.outcomes
+                ),
                 "status": status,
                 "revision": uuid4(),
             }
@@ -325,6 +332,7 @@ class FakeRepository:
                         official_entry_url=draft.official_entry_url,
                         sources=draft.sources,
                         criteria=draft.criteria,
+                        outcomes=draft.outcomes,
                         preparation_template=PreparationTemplate(
                             policy_type=draft.policy_type,
                             handling_mode="tax_self_assessment"
@@ -949,6 +957,9 @@ def _snapshot_of(draft: PolicyDraft) -> PolicySnapshot:
                 spans=tuple(item.source_spans),
             )
             for item in draft.criteria
+        ),
+        outcomes=tuple(
+            item for item in draft.outcomes if item.validation_status == "passed"
         ),
     )
 

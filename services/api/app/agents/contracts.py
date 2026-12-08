@@ -13,7 +13,7 @@ from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from ..domain.rules import CriterionRule
-from ..schemas import SourceSpan
+from ..schemas import PolicyOutcome, SourceSpan
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +73,7 @@ class PolicySnapshot:
     effective_to: date | None
     window_closes_at: datetime | None
     criteria: Sequence[SnapshotCriterion] = ()
+    outcomes: Sequence[PolicyOutcome] = ()
     materials: Sequence[MaterialRequirement] = ()
     #: 政策此刻已关闭（适用期已过或申报窗口已关）。库里的 ``status`` 已经按同一口径
     #: 派生（:data:`app.integrations.storage._CLOSED_CONDITION`），这里只搬运，不重算。

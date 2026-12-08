@@ -21,11 +21,11 @@ import pytest
 
 from app.agents.contracts import AgentContext
 from app.agents.orchestrator import assess
-from app.agents.profile import normalize_profile
+from app.agents.profile import normalize_fact_update, normalize_profile
 from app.domain.versioning import SHANGHAI
 from app.errors import ApiProblem
 from app.integrations.storage import CriterionRecord, PolicyRepository
-from app.schemas import AssessmentInput, EnterpriseInput
+from app.schemas import AssessmentInput, EnterpriseInput, FactUpdate
 from db_support import create, query_all, query_one
 
 pytestmark = [pytest.mark.db, pytest.mark.usefixtures("clean_tables")]
@@ -71,7 +71,7 @@ def _enterprise(repo):
     return repo.create_enterprise(profile=profile, trace_id=str(uuid4()))
 
 
-def _publish(repo, *, version: str = "v1.0"):
+def _publish(repo, *, version: str = "v1.0", with_outcome: bool = False):
     draft = create(repo, version=version)
     body = draft.sources[0]
     spans = [
@@ -85,13 +85,27 @@ def _publish(repo, *, version: str = "v1.0"):
             "textHash": body.content_hash,
         }
     ]
+    criterion_id = uuid4()
+    outcome = None
+    if with_outcome:
+        outcome = {
+            "outcomeId": str(uuid4()),
+            "title": "演示待遇",
+            "description": "符合条件的合成企业可按规定申请",
+            "outcomeType": "other",
+            "when": {"all": [str(criterion_id)], "any": [], "none": []},
+            "sourceSpans": spans,
+            "reviewFinding": "none",
+            "relationship": "unspecified",
+            "validationStatus": "passed",
+        }
     saved = repo.save_criteria(
         policy_id=draft.id,
         version=version,
         expected_revision=draft.revision,
         criteria=[
             CriterionRecord(
-                id=uuid4(),
+                id=criterion_id,
                 title="演示条件",
                 expression=INDUSTRY_GATE,
                 spans=spans,
@@ -100,6 +114,7 @@ def _publish(repo, *, version: str = "v1.0"):
             )
         ],
         findings=[],
+        outcomes=[outcome] if outcome is not None else None,
         status="pending_review",
         trace_id=str(uuid4()),
     )
@@ -458,3 +473,49 @@ def test_the_start_is_recalibrated_after_a_later_t1_commits(
                 await task
 
     assert asyncio.run(scenario()) is True
+
+
+def test_a_run_keeps_the_outcome_snapshot_after_a_new_policy_version(repo):
+    enterprise = _enterprise(repo)
+    old_policy = _publish(repo, version="v1.0", with_outcome=True)
+
+    run = _assess(repo, enterprise.id, [old_policy.id])
+
+    [stored] = run.assessments[0].outcomes
+    assert stored.title == "演示待遇"
+    assert stored.status == "matched"
+
+    _publish(repo, version="v2.0", with_outcome=False)
+
+    history = repo.get_run(run.id)
+    [kept] = history.assessments[0].outcomes
+    assert kept.outcome_id == stored.outcome_id
+    assert kept.title == "演示待遇"
+
+
+def test_outcome_snapshot_survives_fact_invalidation(repo):
+    enterprise = _enterprise(repo)
+    policy = _publish(repo, with_outcome=True)
+    run = _assess(repo, enterprise.id, [policy.id])
+
+    update = FactUpdate.model_validate(
+        {
+            "value": "F51",
+            "unit": "code",
+            "period": YEAR,
+            "source": "user_input",
+        }
+    )
+    repo.update_fact(
+        enterprise_id=enterprise.id,
+        fact=normalize_fact_update(
+            key="industry", update=update, profile_period=PERIOD
+        ),
+        expected_fact_version=enterprise.fact_version,
+        trace_id=str(uuid4()),
+    )
+
+    history = repo.get_run(run.id)
+    assert history.assessments[0].validity == "stale"
+    # 历史快照保留当时的结果，不按新事实重算。
+    assert history.assessments[0].outcomes[0].status == "matched"

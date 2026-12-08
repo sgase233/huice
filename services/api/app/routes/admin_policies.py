@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -31,9 +32,14 @@ from ..agents.ingestion import (
     prepare_sources,
     validate_official_url,
 )
-from ..domain.citations import CriterionInput, SourceSpanCheck, SourceText
+from ..domain.citations import (
+    CriterionInput,
+    SourceSpanCheck,
+    SourceText,
+    validate_criterion,
+)
 from ..domain.packing import pack_criteria
-from ..domain.rules import POLICY_BLOCKING_CODES, POLICY_UNSATISFIABLE
+from ..domain.rules import FACT_UNITS, POLICY_BLOCKING_CODES, POLICY_UNSATISFIABLE
 from ..errors import ApiProblem, trace_id_of
 from ..integrations.storage import CriterionRecord, FindingRecord
 from ..schemas import (
@@ -43,6 +49,7 @@ from ..schemas import (
     PolicyDetail,
     PolicyDraft,
     PolicyDraftList,
+    PolicyOutcome,
     PolicyImportMetadata,
     PublishPolicyInput,
     SaveCriteriaInput,
@@ -370,6 +377,16 @@ def save_criteria(
         for item in body.criteria
     ]
     records, findings = _collect_validation(draft, drafts)
+    if body.outcomes is None:
+        stale_outcomes = _outcomes_needing_revalidation(draft, records)
+        if stale_outcomes:
+            raise ApiProblem(
+                422,
+                "OUTCOME_REVALIDATION_REQUIRED",
+                "待遇绑定的条款内容已变化，请重新提交待遇出口后再发布。",
+                {"outcomeIds": [str(item) for item in stale_outcomes]},
+            )
+    outcomes = _validate_outcomes(draft, body.outcomes, ids)
 
     saved = repository.save_criteria(
         policy_id=policyId,
@@ -377,13 +394,17 @@ def save_criteria(
         expected_revision=expected_revision,
         criteria=records,
         findings=findings,
+        outcomes=outcomes,
         status="pending_review",
         trace_id=trace_id_of(request),
         started_at=started_at,
     )
     response.headers["ETag"] = f'"{saved.revision}"'
     return SaveCriteriaResult(
-        draft=saved, criteria=saved.criteria, validation_findings=saved.validation_findings
+        draft=saved,
+        criteria=saved.criteria,
+        outcomes=saved.outcomes,
+        validation_findings=saved.validation_findings,
     )
 
 
@@ -411,6 +432,25 @@ def publish_policy(
             "POLICY_ALREADY_PUBLISHED",
             "该版本已发布，不能重复发布；如需修改请导入新版本。",
             {"currentVersion": str(draft.revision)},
+        )
+
+    outcome_ids = {item.id for item in draft.criteria}
+    bad_outcomes = [
+        item.outcome_id
+        for item in draft.outcomes
+        if item.validation_status != "passed"
+        or item.review_finding != "none"
+        or any(
+            ref not in outcome_ids
+            for ref in [*item.when.all, *item.when.any, *item.when.none]
+        )
+    ]
+    if bad_outcomes:
+        raise ApiProblem(
+            422,
+            "OUTCOMES_NOT_VALIDATED",
+            "存在引用失效或未审核通过的待遇出口，请修正后重新保存再发布。",
+            {"outcomeIds": [str(item) for item in bad_outcomes]},
         )
 
     # 发布前重算引用校验：不能信任草稿里存着的 status，更不能信任前端传入的结论。
@@ -618,6 +658,185 @@ def _domain_span(span: Any) -> SourceSpanCheck:
         quote=span.quote,
         text_hash=span.text_hash,
     )
+
+
+def _validate_outcomes(
+    draft: PolicyDraft,
+    outcomes,
+    criterion_ids: list[UUID],
+) -> list[dict[str, Any]] | None:
+    """校验待遇出口的引用与来源；``None`` 表示本次不修改待遇。"""
+
+    if outcomes is None:
+        return None
+    criterion_set = set(criterion_ids)
+    source_texts = {
+        item.id: SourceText(
+            id=item.id,
+            source_url=item.source_url,
+            text=item.text,
+            kind=item.kind,
+        )
+        for item in draft.sources
+    }
+    seen: set[UUID] = set()
+    payload: list[dict[str, Any]] = []
+    for index, item in enumerate(outcomes):
+        if item.outcome_id in seen:
+            raise ApiProblem(
+                422,
+                "DUPLICATE_OUTCOME_ID",
+                "同一政策版本内待遇 ID 不能重复。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].outcomeId", "message": "重复的待遇 ID"}]},
+            )
+        seen.add(item.outcome_id)
+        refs = [*item.when.all, *item.when.any, *item.when.none]
+        if not refs:
+            raise ApiProblem(
+                422,
+                "OUTCOME_WITHOUT_CONDITIONS",
+                "待遇出口至少要引用一个条款。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].when", "message": "没有引用条款"}]},
+            )
+        missing = [ref for ref in refs if ref not in criterion_set]
+        if missing:
+            raise ApiProblem(
+                422,
+                "OUTCOME_CRITERION_NOT_FOUND",
+                "待遇出口引用了不属于该版本的条款。",
+                {"criterionIds": [str(ref) for ref in missing]},
+            )
+        spans = tuple(
+            SourceSpanCheck(
+                source_id=span.source_id,
+                source_url=span.source_url,
+                source_version=span.source_version,
+                page=span.page,
+                section=span.section,
+                quote=span.quote,
+                text_hash=span.text_hash,
+            )
+            for span in item.source_spans
+        )
+        verdict = validate_criterion(
+            CriterionInput(
+                id=item.outcome_id,
+                title=item.title,
+                review_finding=item.review_finding,
+                spans=spans,
+                expression=None,
+            ),
+            source_texts,
+            version=draft.version,
+        )
+        if not verdict.passed:
+            raise ApiProblem(
+                422,
+                "OUTCOME_SOURCE_INVALID",
+                "待遇出口的原文引用未通过校验，请核对来源、引文与哈希后重试。",
+                {
+                    "outcomeId": str(item.outcome_id),
+                    "findings": [
+                        {"code": finding.code, "message": finding.message}
+                        for finding in verdict.findings
+                    ],
+                },
+            )
+        if item.relationship == "exclusive" and not item.mutex_group:
+            raise ApiProblem(
+                422,
+                "OUTCOME_MUTEX_GROUP_REQUIRED",
+                "互斥待遇必须标注互斥组。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].mutexGroup", "message": "缺少互斥组"}]},
+            )
+        try:
+            amount = Decimal(item.benefit_amount) if item.benefit_amount is not None else None
+            ratio = Decimal(item.benefit_ratio) if item.benefit_ratio is not None else None
+            cap = Decimal(item.benefit_cap) if item.benefit_cap is not None else None
+        except (InvalidOperation, ValueError):
+            raise ApiProblem(
+                422,
+                "OUTCOME_AMOUNT_INVALID",
+                "待遇金额、比例或上限必须是有限十进制数。",
+                {"fieldErrors": [{"field": f"outcomes[{index}]", "message": "数值无法解析"}]},
+            ) from None
+        if amount is not None and (not amount.is_finite() or amount < 0):
+            raise ApiProblem(422, "OUTCOME_AMOUNT_INVALID", "待遇金额不能为负。")
+        if cap is not None and (not cap.is_finite() or cap < 0):
+            raise ApiProblem(422, "OUTCOME_AMOUNT_INVALID", "待遇上限不能为负。")
+        if ratio is not None and (not ratio.is_finite() or ratio <= 0 or ratio > 1):
+            raise ApiProblem(
+                422,
+                "OUTCOME_RATIO_INVALID",
+                "待遇比例必须在 0 到 1 之间（例如 4% 写 0.04）。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].benefitRatio", "message": "比例超出 0–1"}]},
+            )
+        if ratio is not None and item.benefit_base is None:
+            raise ApiProblem(
+                422,
+                "OUTCOME_RATIO_BASE_REQUIRED",
+                "按比例测算的待遇必须指定基数事实。",
+                {"fieldErrors": [{"field": f"outcomes[{index}].benefitBase", "message": "缺少基数事实"}]},
+            )
+        if item.benefit_base is not None:
+            if ratio is None:
+                raise ApiProblem(
+                    422,
+                    "OUTCOME_RATIO_BASE_UNUSED",
+                    "只有按比例测算时才需要基数事实。",
+                )
+            if FACT_UNITS.get(item.benefit_base) != "CNY":
+                raise ApiProblem(
+                    422,
+                    "OUTCOME_BASE_NOT_AMOUNT",
+                    "基数事实必须是人民币金额类字段。",
+                    {"fieldErrors": [{"field": f"outcomes[{index}].benefitBase", "message": "不是金额字段"}]},
+                )
+        if amount is not None and ratio is not None:
+            raise ApiProblem(
+                422,
+                "OUTCOME_AMOUNT_AMBIGUOUS",
+                "同一待遇不能同时写固定金额和比例，请拆成两个待遇。",
+            )
+        payload.append(
+            PolicyOutcome(
+                **item.model_dump(),
+                validation_status="passed",
+            ).model_dump(by_alias=True, mode="json")
+        )
+    return payload
+
+
+
+def _outcomes_needing_revalidation(
+    draft: PolicyDraft, records: list[CriterionRecord]
+) -> list[UUID]:
+    """条款表达式/引用变化后，引用它的既有待遇必须重新确认绑定。"""
+
+    old = {item.id: item for item in draft.criteria}
+    new = {item.id: item for item in records}
+    changed: set[UUID] = set()
+    for criterion_id, before in old.items():
+        after = new.get(criterion_id)
+        if after is None:
+            changed.add(criterion_id)
+            continue
+        before_spans = [
+            span.model_dump(by_alias=True, mode="json") for span in before.source_spans
+        ]
+        if (
+            dict(before.expression or {}) != dict(after.expression or {})
+            or before_spans != list(after.spans)
+            or before.review_finding != after.review_finding
+        ):
+            changed.add(criterion_id)
+    if not changed:
+        return []
+    return [
+        item.outcome_id
+        for item in draft.outcomes
+        if changed.intersection([*item.when.all, *item.when.any, *item.when.none])
+    ]
 
 
 def _collect_validation(
