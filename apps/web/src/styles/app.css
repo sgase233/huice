@@ -583,4 +583,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 [data-theme="dark"] .app-shell .main-content button.discovery-dialog-close:not(.button):not(.text-button) { background: transparent; border-color: #555; color: #eee; }
 .discovery-dialog label:not(.inline-check) { display: grid; gap: .35rem; margin: .9rem 0; }
 .discovery-dialog textarea { min-height: 6rem; }
+.discovery-settings-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.discovery-trigger-wrap { position: relative; display: inline-flex; margin-left: auto; }
+.discovery-trigger-tip { position: absolute; right: 0; bottom: calc(100% + .5rem); z-index: 2; width: max-content; max-width: min(20rem, 75vw); padding: .45rem .65rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / .15); font-size: .8rem; line-height: 1.4; visibility: hidden; opacity: 0; pointer-events: none; }
+.discovery-trigger-wrap:hover .discovery-trigger-tip, .discovery-trigger-wrap:focus .discovery-trigger-tip { visibility: visible; opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .metrics-column-bar, .metrics-toast, .discovery-dialog { animation: none; } .metrics-toast { transform: translateX(-50%); } }
