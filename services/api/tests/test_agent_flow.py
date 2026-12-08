@@ -636,3 +636,42 @@ def test_summary_separates_missed_conditions_from_triggered_prohibitions(client,
     assert result["status"] == "not_matched"
     assert "已触发禁止条件：演示条件 3" in assessment["benefitSummary"]
     assert "未满足：演示条件 3" not in assessment["benefitSummary"]
+
+
+def test_summary_separates_insufficient_evidence_from_not_satisfied(client, repository):
+    from uuid import uuid4
+
+    from app.schemas import PolicyOutcome
+
+    policy = published_draft(expressions=[INCOME_GATE, INDUSTRY_GATE])
+    income_gate, prohibition = policy.criteria
+    span = income_gate.source_spans[0]
+    outcome = PolicyOutcome.model_validate(
+        {
+            "outcomeId": str(uuid4()),
+            "title": "资料不足但有禁止情形",
+            "description": "必要条件缺资料，禁止条件已触发",
+            "outcomeType": "other",
+            "when": {
+                "all": [str(income_gate.id)],
+                "any": [],
+                "none": [str(prohibition.id)],
+            },
+            "sourceSpans": [span.model_dump(by_alias=True)],
+            "reviewFinding": "none",
+            "validationStatus": "passed",
+        }
+    )
+    policy = policy.model_copy(update={"outcomes": [outcome]})
+    repository.drafts.append(policy)
+    # 收入未知（资料不足）；行业 C39 满足禁止条款。
+    enterprise = create_enterprise(client, industry="C39")
+
+    run = create_run(client, enterprise["id"], [str(policy.id)])
+
+    assessment = run["assessments"][0]
+    [result] = assessment["outcomes"]
+    assert result["status"] == "not_matched"
+    assert "还缺资料：演示条件 1" in assessment["benefitSummary"]
+    assert "已触发禁止条件：演示条件 2" in assessment["benefitSummary"]
+    assert "未满足：演示条件 1" not in assessment["benefitSummary"]

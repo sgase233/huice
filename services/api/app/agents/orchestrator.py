@@ -653,31 +653,48 @@ def _criterion_result(
     )
 
 
-def _blocking_details(when, results) -> tuple[list[UUID], list[UUID]]:
-    """返回 (未满足的必要条件, 已触发的禁止情形)，两者不能混用措辞。"""
+def _blocking_details(
+    when, results
+) -> tuple[list[UUID], list[UUID], list[UUID]]:
+    """返回 (未满足, 资料不足, 已触发的禁止情形)；三种措辞不能混用。"""
 
     by_id = {item.criterion_id: item.result for item in results}
     missed: list[UUID] = []
+    insufficient: list[UUID] = []
     forbidden: list[UUID] = []
 
     def result_of(criterion_id) -> str:
         return by_id.get(criterion_id, rules.INSUFFICIENT)
 
-    for criterion_id in when.all:
-        if result_of(criterion_id) != rules.SATISFIED:
+    def classify(criterion_id) -> None:
+        outcome = result_of(criterion_id)
+        if outcome == rules.NOT_SATISFIED:
             missed.append(criterion_id)
+        elif outcome == rules.INSUFFICIENT:
+            insufficient.append(criterion_id)
+
+    for criterion_id in when.all:
+        classify(criterion_id)
     any_ids = list(when.any)
     if any_ids and not any(result_of(item) == rules.SATISFIED for item in any_ids):
-        missed.extend(any_ids)
+        for criterion_id in any_ids:
+            classify(criterion_id)
     for criterion_id in when.none:
-        if result_of(criterion_id) == rules.SATISFIED:
+        outcome = result_of(criterion_id)
+        if outcome == rules.SATISFIED:
             forbidden.append(criterion_id)
-    return list(dict.fromkeys(missed)), list(dict.fromkeys(forbidden))
+        elif outcome == rules.INSUFFICIENT:
+            insufficient.append(criterion_id)
+    return (
+        list(dict.fromkeys(missed)),
+        list(dict.fromkeys(insufficient)),
+        list(dict.fromkeys(forbidden)),
+    )
 
 
 def _blocking_criterion_ids(when, results) -> list[UUID]:
-    missed, forbidden = _blocking_details(when, results)
-    return [*missed, *forbidden]
+    missed, insufficient, forbidden = _blocking_details(when, results)
+    return [*missed, *insufficient, *forbidden]
 
 
 def _outcome_assessment(
@@ -737,12 +754,19 @@ def _outcome_assessment(
     ]
     note = None
     if outcome_eval.status == "not_matched":
-        missed, forbidden = _blocking_details(outcome.when, evaluation.criteria)
+        missed, insufficient, forbidden = _blocking_details(
+            outcome.when, evaluation.criteria
+        )
         titles = {item.rule.id: item.rule.title for item in snapshot.criteria}
         pieces: list[str] = []
         if missed:
             pieces.append(
                 "未满足：" + "、".join(titles.get(item, str(item)) for item in missed)
+            )
+        if insufficient:
+            pieces.append(
+                "还缺资料："
+                + "、".join(titles.get(item, str(item)) for item in insufficient)
             )
         if forbidden:
             pieces.append(
