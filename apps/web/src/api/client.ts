@@ -65,6 +65,12 @@ export function validExpression(value: unknown, depth = 0): value is Expression 
 }
 
 const safeCriterion = (criterion: unknown) => isObject(criterion) && typeof criterion.id === 'string' && typeof criterion.title === 'string' && validExpression(criterion.expression) && Array.isArray(criterion.sourceSpans) && criterion.sourceSpans.every(safeDraftSpan) && ['none', 'conflict'].includes(String(criterion.reviewFinding)) && ['pending', 'passed', 'failed'].includes(String(criterion.validationStatus));
+const safeFactRef = (ref: unknown) => isObject(ref) && typeof ref.key === 'string' && Object.hasOwn(factUnits, ref.key) && isObject(ref.period) && typeof ref.period.startDate === 'string' && typeof ref.period.endDate === 'string';
+const safeOptionalString = (value: unknown) => value === undefined || value === null || typeof value === 'string';
+const safeRelationship = (value: unknown) => value === undefined || ['unspecified', 'exclusive', 'stackable'].includes(String(value));
+const safeOutcome = (value: unknown) => isObject(value) && typeof value.outcomeId === 'string' && typeof value.title === 'string' && typeof value.description === 'string' && ['tax_benefit', 'funding', 'other'].includes(String(value.outcomeType)) && isObject(value.when) && ['all', 'any', 'none'].every(key => Array.isArray((value.when as Record<string, unknown>)[key]) && ((value.when as Record<string, unknown>)[key] as unknown[]).every(id => typeof id === 'string')) && Array.isArray(value.sourceSpans) && value.sourceSpans.every(safeDraftSpan) && safeRelationship(value.relationship) && ['benefitAmount', 'benefitCap', 'benefitNote', 'benefitRatio'].every(key => safeOptionalString(value[key])) && (value.benefitBase == null || (typeof value.benefitBase === 'string' && Object.hasOwn(factUnits, value.benefitBase)));
+const safeOutcomeResult = (value: unknown) => isObject(value) && typeof value.outcomeId === 'string' && ['matched', 'not_matched', 'insufficient_evidence', 'conflict'].includes(String(value.status)) && Array.isArray(value.conditions) && value.conditions.every(item => isObject(item) && typeof item.criterionId === 'string' && ['satisfied', 'not_satisfied', 'insufficient_evidence', 'conflict'].includes(String(item.result))) && Array.isArray(value.missing) && value.missing.every(safeFactRef) && ['note', 'policyAmount', 'policyCap', 'estimatedAmount', 'estimateNote'].every(key => safeOptionalString(value[key]));
+
 const safeFinding = (finding: unknown) => isObject(finding) && typeof finding.code === 'string' && typeof finding.message === 'string' && (finding.criterionId === null || typeof finding.criterionId === 'string') && Array.isArray(finding.sourceSpans) && finding.sourceSpans.every(safeDraftSpan);
 
 function assertShape(value: unknown, kind: string): void {
@@ -128,6 +134,7 @@ function assertShape(value: unknown, kind: string): void {
   if (kind === 'Enterprise' && (typeof record.id !== 'string' || !Array.isArray(record.facts))) throw new Error('接口契约错误：Enterprise 字段缺失');
   if (kind === 'PolicyDetail') {
     if (typeof record.id !== 'string' || typeof record.version !== 'string' || typeof record.title !== 'string' || !['published', 'closed'].includes(String(record.status)) || !Array.isArray(record.criteria)) throw new Error('接口契约错误：政策详情字段缺失');
+    if (record.outcomes !== undefined && (!Array.isArray(record.outcomes) || !record.outcomes.every(safeOutcome) || new Set(record.outcomes.map(item => item.outcomeId)).size !== record.outcomes.length)) throw new Error('接口契约错误：政策待遇无效');
     for (const criterion of record.criteria) {
       if (!isObject(criterion) || typeof criterion.id !== 'string' || typeof criterion.title !== 'string' || !Array.isArray(criterion.sourceSpans) || !criterion.sourceSpans.every(safeDraftSpan)) throw new Error('接口契约错误：政策条件或引用无效');
     }
@@ -143,6 +150,7 @@ function assertShape(value: unknown, kind: string): void {
       }
       if (typeof assessment.policyId !== 'string' || !assessment.policyId.trim() || policyIds.has(assessment.policyId.toLowerCase())) throw new Error('接口契约错误：分析结果的政策标识缺失或重复');
       policyIds.add(assessment.policyId.toLowerCase());
+      if ((assessment.outcomes !== undefined && (!Array.isArray(assessment.outcomes) || !assessment.outcomes.every(safeOutcomeResult) || new Set(assessment.outcomes.map(item => item.outcomeId)).size !== assessment.outcomes.length)) || !safeOptionalString(assessment.benefitSummary)) throw new Error('接口契约错误：待遇判断无效');
       if (!Array.isArray(assessment.criteriaResults)) throw new Error('接口契约错误：缺少条件结果');
       if (!Array.isArray(assessment.missingFacts) || !Array.isArray(assessment.staleReasons) || !Array.isArray(assessment.warnings)) throw new Error('接口契约错误：判断结果字段缺失');
       if (assessment.nextQuestion !== null && assessment.nextQuestion !== undefined) {

@@ -185,6 +185,21 @@ describe('HTTP contract boundary', () => {
     await expect(api.getPolicy('p')).rejects.toThrow('政策条件或引用无效');
   });
 
+  it('rejects malformed or duplicate outcome data before rendering', async () => {
+    const outcome = { outcomeId: 'o', title: '待遇', description: '说明', outcomeType: 'funding', when: { all: ['c'], any: [], none: [] }, sourceSpans: [] };
+    const policy = { id: 'p', title: '政策', version: 'v1', status: 'published', criteria: [] };
+    const result = { outcomeId: 'o', status: 'matched', conditions: [], missing: [] };
+    const assessment = { policyId: 'p', result: 'satisfied', validity: 'current', criteriaResults: [], missingFacts: [], staleReasons: [], warnings: [] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ ...policy, outcomes: [{ ...outcome, benefitBase: 'invalid' }] }))
+      .mockResolvedValueOnce(response({ ...policy, outcomes: [outcome, outcome] }))
+      .mockResolvedValueOnce(response({ id: 'r', policyVersionMap: {}, assessments: [{ ...assessment, outcomes: [{ ...result, status: 'unknown' }] }] }))
+      .mockResolvedValueOnce(response({ id: 'r', policyVersionMap: {}, assessments: [{ ...assessment, outcomes: [result, result] }] })));
+    await expect(api.getPolicy('p')).rejects.toThrow('政策待遇无效');
+    await expect(api.getPolicy('p')).rejects.toThrow('政策待遇无效');
+    await expect(api.getRun('r')).rejects.toThrow('待遇判断无效');
+    await expect(api.getRun('r')).rejects.toThrow('待遇判断无效');
+  });
+
   it('rejects unknown policy status rather than treating it as open', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [{ id: 'p', title: '政策', version: 'v1', type: 'tax', status: 'unknown' }], nextCursor: null })));
     await expect(api.listPolicies()).rejects.toThrow('政策列表内容无效');

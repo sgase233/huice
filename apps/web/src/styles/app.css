@@ -543,3 +543,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @keyframes progress-end { 0%, 68% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes progress-success { from { background-color: var(--surface); border-color: var(--line); } to { background-color: color-mix(in srgb, var(--surface) 88%, #42a86b); border-color: #42a86b; } }
 @keyframes progress-failure { from { background-color: var(--surface); border-color: var(--line); } to { background-color: color-mix(in srgb, var(--surface) 88%, #d95b5b); border-color: #d95b5b; } }
+
+.policy-outcomes { margin-top: 2rem; }
+.outcome { padding: 1rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.outcome h3 { margin-bottom: .4rem; }
+.outcome h4 { margin-bottom: .3rem; }
+.outcome ul { margin-top: .3rem; }

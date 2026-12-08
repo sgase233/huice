@@ -872,3 +872,66 @@ test('企业列表逐项出现，同一列表重读不重复播放', async ({ pa
   await expect(page.locator('.reviewer-enterprises li')).toHaveCount(4);
   expect(await page.evaluate(() => (window as any).enterpriseAnimations.length)).toBe(0);
 });
+
+test('政策待遇关联历史版本条件、结果与金额，缺少待遇时保留资格树', async ({ page }) => {
+  let enterprise: any;
+  let withOutcomes = true;
+  let requestedVersion: string | null = null;
+  const condition = { id, title: '行业条件', expression: { op: 'manual_review', reason: '人工核查行业' }, sourceSpans: [ref] };
+  const outcome = { outcomeId: 'outcome-1', title: '研发资助', description: '按政策规定给予资助', outcomeType: 'funding', when: { all: [id], any: [], none: [id] }, sourceSpans: [ref], relationship: 'exclusive', benefitAmount: '10000', benefitCap: '20000' };
+  const result = { outcomeId: 'outcome-1', status: 'insufficient_evidence', conditions: [{ criterionId: id, result: 'insufficient_evidence' }], missing: [{ key: 'revenue', period }], policyAmount: '10000', policyCap: '20000', estimatedAmount: '9000', estimateNote: '估算仅供参考' };
+  const runWithOutcomes = { ...run, assessments: [{ ...assessment, outcomes: [result], benefitSummary: '待遇待补充资料' }] };
+  await page.route('**/api/v1/**', route => {
+    const req = route.request(), url = new URL(req.url());
+    if (url.pathname.endsWith('/auth/me')) return route.fallback();
+    if (url.pathname.endsWith('/enterprises') && req.method() === 'POST') { const body = req.postDataJSON(); enterprise = { ...body, id, factVersion: 'abc', facts: body.facts }; return route.fulfill({ json: enterprise }); }
+    if (url.pathname.endsWith(`/enterprises/${id}`)) return route.fulfill({ json: enterprise });
+    if (url.pathname.endsWith('/policies')) return route.fulfill({ json: { items: [policy], nextCursor: null } });
+    if (url.pathname.endsWith('/assessment-runs') || url.pathname.endsWith(`/assessment-runs/${rid}`)) return route.fulfill({ json: withOutcomes ? runWithOutcomes : run });
+    if (url.pathname.endsWith(`/policies/${pid}`)) { requestedVersion = url.searchParams.get('version'); return route.fulfill({ json: { ...policy, criteria: [condition], ...(withOutcomes ? { outcomes: [outcome] } : {}) } }); }
+    return route.abort();
+  });
+  await page.goto('/#enterprise'); await page.getByRole('button', { name: '保存当前样本' }).click();
+  await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('checkbox', { name: '选择分析' }).check();
+  await page.getByRole('button', { name: '分析所选政策' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
+  const tree = page.getByRole('region', { name: '条件与政策待遇' });
+  await expect(tree).toContainText('研发资助'); await expect(tree).toContainText('以下条件全部满足');
+  await expect(tree).toContainText('以下情形均不能发生'); await expect(tree).toContainText('行业条件：还缺资料');
+  await expect(tree).toContainText('以下为历史判断，依据已失效'); await expect(tree).toContainText('营业收入');
+  await expect(tree).toContainText('政策标准金额：10000 元'); await expect(tree).toContainText('政策上限：20000 元');
+  await expect(tree).toContainText('企业估算金额：9000 元'); await expect(tree.getByRole('link', { name: '待遇原文' })).toHaveAttribute('href', ref.sourceUrl);
+  expect(requestedVersion).toBe('v1');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await tree.screenshot({ path: 'test-results/policy-outcomes-desktop.png' });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.setViewportSize({ width: 320, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await tree.screenshot({ path: 'test-results/policy-outcomes-mobile-dark.png' });
+  withOutcomes = false;
+  await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
+  await expect(page.getByRole('region', { name: '条件与政策待遇' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '资格逻辑树' })).toBeVisible();
+});
+
+for (const [status, label] of [['matched', '初步匹配'], ['not_matched', '暂不匹配'], ['insufficient_evidence', '还缺资料'], ['conflict', '待人工核对']] as const) test(`待遇状态如实展示：${status}`, async ({ page }) => {
+  let enterprise: any;
+  const condition = { id, title: '条件 A', expression: { op: 'manual_review', reason: '人工核查' }, sourceSpans: [ref] };
+  const outcome = { outcomeId: 'o', title: '合成待遇', description: '测试说明', outcomeType: 'other', when: { all: [], any: [id], none: [] }, sourceSpans: [ref] };
+  const result = { outcomeId: 'o', status, conditions: [], missing: [] };
+  await page.route('**/api/v1/**', route => {
+    const req = route.request(), url = new URL(req.url());
+    if (url.pathname.endsWith('/auth/me')) return route.fallback();
+    if (url.pathname.endsWith('/enterprises') && req.method() === 'POST') { const body = req.postDataJSON(); enterprise = { ...body, id, factVersion: 'abc', facts: body.facts }; return route.fulfill({ json: enterprise }); }
+    if (url.pathname.endsWith(`/enterprises/${id}`)) return route.fulfill({ json: enterprise });
+    if (url.pathname.endsWith('/policies')) return route.fulfill({ json: { items: [policy], nextCursor: null } });
+    if (url.pathname.endsWith('/assessment-runs') || url.pathname.endsWith(`/assessment-runs/${rid}`)) return route.fulfill({ json: { ...run, assessments: [{ ...assessment, outcomes: [result] }] } });
+    if (url.pathname.endsWith(`/policies/${pid}`)) return route.fulfill({ json: { ...policy, criteria: [condition], outcomes: [outcome] } });
+    return route.abort();
+  });
+  await page.goto('/#enterprise'); await page.getByRole('button', { name: '保存当前样本' }).click();
+  await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('checkbox', { name: '选择分析' }).check();
+  await page.getByRole('button', { name: '分析所选政策' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
+  const tree = page.getByRole('region', { name: '条件与政策待遇' });
+  await expect(tree).toContainText(label); await expect(tree).toContainText('以下条件至少满足一项');
+  await expect(tree).toContainText('条件 A');
+});

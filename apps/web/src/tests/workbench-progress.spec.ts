@@ -88,8 +88,15 @@ test('真实事件驱动状态卡，请求完成及断线不阻断业务', async
   expect(await leaving.evaluate(element => element === (window as any).endingCard)).toBe(true);
   expect(await leaving.evaluate(element => Number(getComputedStyle(element).opacity))).toBeLessThanOrEqual(opacityBefore);
   await expect(leaving).toHaveCount(0, { timeout: 4000 });
+  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 14, stage: 'profile', state: 'completed' }), operation);
+  await expect(card).toHaveClass(/is-success/);
   await page.evaluate(() => (window as any).fakeEvents.instance.onerror());
+  await expect(card).toContainText('进度连接中断，请以操作结果为准');
+  await expect(card).not.toHaveClass(/is-success/);
+  await expect(card.locator('.agent-activity')).not.toHaveClass(/is-active/);
   release();
   await expect(page.getByText('已保存合成企业：合成企业 A')).toBeVisible();
   await expect(page.getByLabel('工作台处理进度')).toContainText('已完成');
+  await page.evaluate(id => (window as any).fakeEvents.instance.emit('agent', { operationId: id, sequence: 99, stage: 'profile', state: 'started' }), operation);
+  await expect(page.getByLabel('工作台处理进度')).not.toContainText('正在整理企业画像');
 });

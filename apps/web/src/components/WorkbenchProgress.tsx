@@ -3,7 +3,7 @@ import AgentActivityIcon from './AgentActivityIcon';
 import { baseUrl, setWorkbenchChannel, setWorkbenchObserver } from '../api/client';
 import type { WorkbenchAgentEvent, WorkbenchAgentStage } from '../api/types';
 
-type Operation = { group: 'profile-save' | 'operation'; sequence: number; event?: WorkbenchAgentEvent; previous?: string; finished?: boolean; success?: boolean };
+type Operation = { group: 'profile-save' | 'operation'; sequence: number; event?: WorkbenchAgentEvent; previous?: string; finished?: boolean; success?: boolean; disconnected?: boolean };
 const labels: Record<WorkbenchAgentStage, string> = {
   ingestion: '政策采集智能体', extraction: '条款解析智能体', profile: '企业画像智能体',
   evaluation: '规则引擎', explanation: '政策解释智能体', operation: '政策分析',
@@ -15,26 +15,26 @@ const actions: Record<WorkbenchAgentStage, string> = {
 const stages = Object.keys(labels);
 const states = ['started', 'completed', 'degraded', 'failed'];
 
-type CardData = { event: WorkbenchAgentEvent; outcome: string; previous?: string; result?: 'success' | 'failure' };
+type CardData = { event: WorkbenchAgentEvent; outcome: string; previous?: string; disconnected?: boolean; result?: 'success' | 'failure' };
 
-export function ProgressCard({ event, outcome, previous, result, leaving = false }: CardData & { leaving?: boolean }) {
+export function ProgressCard({ event, outcome, previous, disconnected, result, leaving = false }: CardData & { leaving?: boolean }) {
   const count = event.index && event.total;
   const countText = event.state === 'completed' ? `已完成第 ${event.index} 项政策，共 ${event.total} 项` : event.state === 'failed' ? `第 ${event.index} 项政策处理失败，共 ${event.total} 项` : event.state === 'degraded' ? `第 ${event.index} 项政策说明暂不可用，共 ${event.total} 项` : `正在处理第 ${event.index} 项政策，共 ${event.total} 项`;
-  return <div className={`workbench-progress-card${leaving || result ? ' is-ending' : ''}${result ? ` is-${result}` : ''}`}><div className="workbench-progress-copy"><strong>{labels[event.stage]} · {outcome}</strong>{count && <p key="count">{countText}</p>}{previous && <p key="previous">{previous}</p>}</div>{result ? <svg className="agent-activity progress-result" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{result === 'success' ? <path d="m10 25 9 9 19-20" /> : <><path d="M13 13l22 22" /><path d="M35 13 13 35" /></>}</svg> : (event.stage === 'ingestion' || event.stage === 'extraction' || event.stage === 'profile' || event.stage === 'explanation') && <AgentActivityIcon stage={event.stage} active={!leaving && (event.state === 'started' || event.stage === 'explanation')} />}</div>;
+  return <div className={`workbench-progress-card${leaving || result ? ' is-ending' : ''}${result ? ` is-${result}` : ''}`}><div className="workbench-progress-copy"><strong>{labels[event.stage]} · {outcome}</strong>{count && !disconnected && <p key="count">{countText}</p>}{previous && <p key="previous">{previous}</p>}</div>{result ? <svg className="agent-activity progress-result" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{result === 'success' ? <path d="m10 25 9 9 19-20" /> : <><path d="M13 13l22 22" /><path d="M35 13 13 35" /></>}</svg> : (event.stage === 'ingestion' || event.stage === 'extraction' || event.stage === 'profile' || event.stage === 'explanation') && <AgentActivityIcon stage={event.stage} active={!disconnected && !leaving && (event.state === 'started' || event.stage === 'explanation')} />}</div>;
 }
 
 export function ProgressEntry({ item }: { item: Operation }) {
   const event = item.event!;
-  const result = item.finished ? (item.success ? 'success' : 'failure') : event.state === 'failed' ? 'failure' : event.state === 'completed' && (event.stage !== 'explanation' || !event.index || !event.total || event.index === event.total) ? 'success' : undefined;
-  const outcome = item.finished ? (item.success ? '已完成' : '未完成，请查看操作提示') : event.state === 'started' ? `正在${actions[event.stage]}` : event.state === 'completed' ? (event.stage === 'explanation' && event.index && event.total && event.index < event.total ? '正在生成政策判断说明' : `${actions[event.stage]}已完成`) : event.state === 'degraded' ? '说明暂不可用，正在继续处理' : '处理遇到问题';
-  const [shown, setShown] = useState<CardData>({ event, outcome, previous: item.previous, result });
+  const result = item.finished ? (item.success ? 'success' : 'failure') : item.disconnected ? undefined : event.state === 'failed' ? 'failure' : event.state === 'completed' && (event.stage !== 'explanation' || !event.index || !event.total || event.index === event.total) ? 'success' : undefined;
+  const outcome = item.finished ? (item.success ? '已完成' : '未完成，请查看操作提示') : item.disconnected ? '进度连接中断，请以操作结果为准' : event.state === 'started' ? `正在${actions[event.stage]}` : event.state === 'completed' ? (event.stage === 'explanation' && event.index && event.total && event.index < event.total ? '正在生成政策判断说明' : `${actions[event.stage]}已完成`) : event.state === 'degraded' ? '说明暂不可用，正在继续处理' : '处理遇到问题';
+  const [shown, setShown] = useState<CardData>({ event, outcome, previous: item.previous, disconnected: item.disconnected, result });
   const [old, setOld] = useState<CardData | null>(null);
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
     if (shown.event.stage !== event.stage) setOld(hidden ? null : shown);
-    setShown({ event, outcome, previous: item.previous, result });
+    setShown({ event, outcome, previous: item.previous, disconnected: item.disconnected, result });
     setHidden(false);
-  }, [event, outcome, item.previous, result]);
+  }, [event, outcome, item.previous, item.disconnected, result]);
   useEffect(() => { if (old) { const timer = setTimeout(() => setOld(null), 2200); return () => clearTimeout(timer); } }, [old]);
   useEffect(() => { if (shown.result) { const timer = setTimeout(() => setHidden(true), 2200); return () => clearTimeout(timer); } }, [shown.event.sequence, shown.result]);
   return <div className="workbench-progress-stack">{[...(old ? [{ card: old, leaving: true }] : []), ...(!hidden ? [{ card: shown, leaving: false }] : [])].map(({ card, leaving }) => <div className={`progress-slot${leaving ? ' is-leaving' : ''}`} key={card.event.stage}><ProgressCard {...card} leaving={leaving} /></div>)}</div>;
@@ -64,14 +64,14 @@ export default function WorkbenchProgress({ identity }: { identity: string }) {
         if (!data || typeof data.operationId !== 'string' || !Number.isInteger(data.sequence) || data.sequence < 1 || !stages.includes(data.stage) || !states.includes(data.state) || (data.index !== undefined && (!Number.isInteger(data.index) || data.index < 1)) || (data.total !== undefined && (!Number.isInteger(data.total) || data.total < 1)) || (data.index !== undefined && data.total !== undefined && data.index > data.total)) return;
         setOperations(current => {
           const old = current[data.operationId];
-          if (!old || data.sequence <= old.sequence) return current;
+          if (!old || old.finished || data.sequence <= old.sequence) return current;
           if (data.stage === 'operation' && data.state !== 'started' && old.event && old.event.stage !== 'operation') return { ...current, [data.operationId]: { ...old, sequence: data.sequence } };
           const previous = old.event?.state === 'completed' && old.event.stage !== data.stage ? `${labels[old.event.stage]}已完成` : old.previous;
-          return { ...current, [data.operationId]: { ...old, event: data, sequence: data.sequence, previous } };
+          return { ...current, [data.operationId]: { ...old, event: data, sequence: data.sequence, previous, disconnected: false } };
         });
       } catch { /* 忽略无法识别的展示事件，业务请求独立完成。 */ }
     });
-    source.onerror = () => setWorkbenchChannel(null);
+    source.onerror = () => { setWorkbenchChannel(null); setOperations(current => Object.fromEntries(Object.entries(current).map(([id, item]) => [id, item.finished ? item : { ...item, disconnected: true }]))); };
     return () => { disposed = true; source.close(); setWorkbenchChannel(null); setWorkbenchObserver(null); timers.forEach(clearTimeout); setOperations({}); };
   }, [identity]);
   const entries = Object.entries(operations);
