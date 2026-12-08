@@ -7,9 +7,16 @@ test('审核员读取发现状态并在设置冲突时保留输入', async ({ pa
   await page.goto('/#admin');
   await page.getByRole('button', { name: '读取发现设置' }).click();
   await expect(page.getByText('尚未配置来源。', { exact: false })).toBeVisible();
+  await page.getByRole('dialog', { name: '发现设置' }).screenshot({ path: 'test-results/discovery-settings-light.png', animations: 'disabled' });
+  await page.getByRole('dialog', { name: '发现设置' }).getByRole('button', { name: '关闭' }).click();
   await page.getByRole('button', { name: '读取运行记录' }).click();
   await expect(page.getByText('尚无运行记录', { exact: false })).toBeVisible();
+  await page.getByRole('dialog', { name: '运行记录' }).getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '读取发现设置' }).click();
   await page.getByLabel('来源网址（每行一个）').fill('https://www.gov.cn/');
+  await page.getByRole('dialog', { name: '发现设置' }).getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '读取发现设置' }).click();
+  await expect(page.getByLabel('来源网址（每行一个）')).toHaveValue('https://www.gov.cn/');
   await page.getByRole('button', { name: '保存发现设置' }).click();
   await expect(page.getByRole('alert')).toContainText('输入已保留');
   await expect(page.getByLabel('来源网址（每行一个）')).toHaveValue('https://www.gov.cn/');
@@ -158,4 +165,21 @@ test('仅修改元数据时不覆盖抽取失败候选的条件，并可丢弃',
   await editor.getByRole('button', { name: '丢弃候选' }).click();
   await expect(editor.getByRole('status')).toContainText('候选已丢弃');
   await expect(editor.getByRole('button', { name: '丢弃候选' })).toBeDisabled();
+});
+
+
+test('深色发现弹窗可用 Escape 关闭并返回触发按钮', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'r', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.route('**/api/v1/admin/discovery/runs*', route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.goto('/#admin');
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  const trigger = page.getByRole('button', { name: '读取运行记录' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '运行记录' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveCSS('background-color', 'rgb(32, 32, 32)');
+  await dialog.screenshot({ path: 'test-results/discovery-runs-dark.png', animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });
