@@ -38,9 +38,11 @@ test('隔离真实后端：SSE 阶段与待遇条件和判断结果一致', asyn
   expect(data.assessments[0].outcomes[0].policyAmount).toBe('10000');
   await expect.poll(() => page.evaluate(id => (window as any).actualAgentEvents.some((event: any) => event.operationId === id && event.stage === 'evaluation'), operation)).toBe(true);
   await card.getByRole('button', { name: '查看详情' }).click();
-  const tree = page.getByRole('region', { name: '条件与政策待遇' });
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await tree.getByRole('button', { name: '合成资金待遇，查看详情' }).click();
   await expect(tree).toContainText('合成资金待遇');
-  await expect(tree).toContainText('合成所得额门槛：还缺资料');
+  await expect(tree).toContainText('合成所得额门槛');
+  await expect(tree).toContainText('还缺资料');
   await expect(tree).toContainText('政策标准金额：10000 元');
   await expect(tree).toContainText('政策上限：20000 元');
   await expect(tree).toContainText('不是企业实际可得金额');

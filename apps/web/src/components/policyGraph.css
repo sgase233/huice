@@ -1,0 +1,49 @@
+.policy-graph { margin: 1.5rem 0; }
+.policy-graph-heading { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; }
+.policy-graph-heading h2 { margin-bottom:.25rem; }
+.policy-graph-heading p { margin-top:0; color:var(--muted); }
+.policy-graph-heading > span { font-size:.8rem; color:var(--muted); white-space:nowrap; }
+.policy-graph-layout { display:grid; grid-template-columns:minmax(0, 1fr); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.policy-graph-layout.has-detail { grid-template-columns:minmax(0, 1fr) 320px; }
+.policy-graph-canvas { height:560px; min-width:0; background:#f5f7fa; --xy-edge-stroke-default:#667789; --xy-background-pattern-dots-color-default:#c5d0dc; }
+[data-theme='dark'] .policy-graph-canvas { background:#171c22; --xy-edge-stroke-default:#a0adbb; --xy-background-pattern-dots-color-default:#404c59; }
+.policy-graph-detail { min-width:0; max-height:560px; overflow:auto; padding:1rem; border-left:1px solid var(--line); background:var(--surface); overflow-wrap:anywhere; }
+.policy-graph-detail-head { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+.policy-graph-detail-head h3 { margin:0; }
+.policy-graph-detail blockquote { margin:1rem 0; }
+.policy-node { width:210px; height:88px; }
+.policy-node--gate { width:76px; height:76px; }
+.policy-node-button { position:relative; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; width:100%; height:100%; padding:10px 12px; border:1px solid #93a3b4; border-radius:12px; background:#fff; color:#182638; text-align:left; font:inherit; cursor:pointer; }
+.policy-node-button:focus-visible { outline:3px solid #3977b8; outline-offset:3px; }
+.policy-node--gate .policy-node-button { border-radius:50%; align-items:center; text-align:center; padding:5px; background:#e5edf8; color:#183b68; border-color:#8ba9cb; }
+.policy-node--outcome .policy-node-button { border-color:#89b3a6; background:#f0faf6; }
+.policy-node--unknown .policy-node-button { border-style:dashed; }
+.policy-node-kind { font-size:11px; line-height:1; color:#50647a; }
+.policy-node-label { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-height:1.25; width:100%; overflow-wrap:anywhere; }
+.policy-node-button small { font-size:11px; line-height:1.15; }
+.policy-node-status { color:#345e86; }
+.policy-node-tooltip { display:none; position:absolute; z-index:20; left:50%; bottom:calc(100% + 8px); transform:translateX(-50%); width:max-content; max-width:300px; max-height:200px; overflow:auto; padding:8px 10px; border-radius:7px; background:#17212d; color:#fff; font-size:12px; font-weight:400; white-space:normal; overflow-wrap:anywhere; box-shadow:0 4px 14px #0003; }
+.policy-node-button:hover .policy-node-tooltip, .policy-node-button:focus .policy-node-tooltip { display:block; }
+.policy-graph-canvas .react-flow__node:hover, .policy-graph-canvas .react-flow__node:focus-within { z-index:1000 !important; }
+.policy-node .react-flow__handle { width:6px; height:6px; border:0; background:#718397; pointer-events:none; }
+.policy-graph-canvas .react-flow__controls button { background:#fff; color:#182638; border-color:#ccd5de; fill:currentColor; }
+[data-theme='dark'] .policy-node-button { background:#252f3b; color:#edf3fa; border-color:#718399; }
+[data-theme='dark'] .policy-node--gate .policy-node-button { background:#263d56; color:#e1edff; }
+[data-theme='dark'] .policy-node--outcome .policy-node-button { background:#203c37; border-color:#689d8c; }
+[data-theme='dark'] .policy-node-kind, [data-theme='dark'] .policy-node-status { color:#bbd2e9; }
+[data-theme='dark'] .policy-graph-canvas .react-flow__controls button { background:#293543; color:#edf3fa; border-color:#506073; }
+@media (max-width:800px) { .policy-graph-layout.has-detail { grid-template-columns:1fr; } .policy-graph-detail { border-left:0; border-top:1px solid var(--line); } }
+
+#real-main .policy-graph-canvas button.policy-node-button { min-height:0; padding:10px 12px; border:1px solid #93a3b4; border-radius:12px; background:#fff; color:#182638; font-weight:400; overflow:visible; scale:1; }
+#real-main .policy-graph-canvas .policy-node--gate button.policy-node-button { padding:5px; border-radius:50%; background:#e5edf8; color:#183b68; border-color:#8ba9cb; }
+#real-main .policy-graph-canvas .policy-node--outcome button.policy-node-button { background:#f0faf6; color:#18382f; border-color:#89b3a6; }
+[data-theme="dark"] #real-main .policy-graph-canvas button.policy-node-button { background:#252f3b; color:#edf3fa; border-color:#718399; }
+[data-theme="dark"] #real-main .policy-graph-canvas .policy-node--gate button.policy-node-button { background:#263d56; color:#e1edff; }
+[data-theme="dark"] #real-main .policy-graph-canvas .policy-node--outcome button.policy-node-button { background:#203c37; color:#e8fff6; }
+#real-main .policy-graph-canvas .react-flow__controls button { min-height:26px; width:26px; height:26px; padding:5px; border-radius:0; background:#fff; color:#182638; fill:currentColor; }
+[data-theme="dark"] #real-main .policy-graph-canvas .react-flow__controls button { background:#293543; color:#edf3fa; }
+#real-main .policy-graph-canvas button.policy-node-button::after { display:none; }
+
+#real-main .policy-graph-canvas .react-flow { --xy-edge-stroke-default:#667789; --xy-background-pattern-dots-color-default:#c5d0dc; }
+[data-theme="dark"] #real-main .policy-graph-canvas .react-flow { --xy-edge-stroke-default:#a7b7c8; --xy-background-pattern-dots-color-default:#404c59; }
+#real-main .policy-graph-canvas .react-flow__edge-path { stroke-width:1.6; }

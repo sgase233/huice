@@ -10,27 +10,21 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiRequestError } from './api/client';
 import RealAdminReviewPage from './pages/RealAdminReviewPage';
 import ReviewerReadPage from './pages/ReviewerReadPage';
-import type { AssessmentRun, Calculation, Enterprise, EnterpriseInput, FactInput, FactRef, PolicyDetail, PolicySummary, User } from './api/types';
-import { explanationLabels, factLabels, factUnitLabels, factUnits, initialEnterprise } from './demo';
+import type { AssessmentRun, Enterprise, EnterpriseInput, FactInput, FactRef, PolicyDetail, PolicySummary, User } from './api/types';
+import { explanationLabels, factLabels, factUnits, initialEnterprise } from './demo';
 import EnterprisePage from './pages/EnterprisePage';
 import EnterpriseFacts from './components/EnterpriseFacts';
 import StatusBadge from './components/StatusBadge';
 import ResultDistribution from './components/ResultDistribution';
-import ExpressionTree from './components/ExpressionTree';
+import PolicyGraph from './components/PolicyGraph';
 import WorkbenchProgress from './components/WorkbenchProgress';
 import PolicyDates from './components/PolicyDates';
-import PolicyOutcomes from './components/PolicyOutcomes';
 import NextQuestion from './components/NextQuestion';
 import RealReportPage from './pages/RealReportPage';
 
 const message = (error: unknown) => error instanceof ApiRequestError ? `${error.code === 'ENTERPRISE_ALREADY_BOUND' ? '账号已绑定企业，请刷新页面恢复服务端归属后再操作。' : error.code === 'DEMO_QUOTA_EXCEEDED' ? '演示样本配额已用完，请从演示入口重新进入。' : error.message}${error.traceId ? `（追踪 ID：${error.traceId}）` : ''}` : error instanceof Error ? error.message : '请求失败。';
-const formatFact = (value: string | boolean | null, unit: keyof typeof factUnitLabels) => value === null ? '未知' : typeof value === 'boolean' ? (value ? '是' : '否') : value + (unit === 'CNY' || unit === 'person' ? ` ${factUnitLabels[unit]}` : '');
 type Page = 'assistant' | 'enterprise' | 'opportunities' | 'policy' | 'report' | 'trace' | 'admin' | 'reviewer';
 const pageFromHash = (): Page => location.hash === '#assistant' ? 'assistant' : location.hash === '#admin' ? 'admin' : location.hash === '#reviewer' ? 'reviewer' : location.hash === '#trace' ? 'trace' : location.hash === '#opportunities' ? 'opportunities' : location.hash === '#policy' ? 'policy' : location.hash === '#report' ? 'report' : 'enterprise';
-
-function CalculationDetails({ calculation }: { calculation: Calculation }) {
-  return <section aria-label="服务端计算过程"><h3>服务端计算过程</h3><p>公式：{calculation.formula}</p><ul>{calculation.inputs.map((input, index) => <li key={index}>{factLabels[input.factRef.key]}（{input.factRef.period.startDate} 至 {input.factRef.period.endDate}）：{input.value ?? '未知'}</li>)}</ul><p>中间值：{calculation.intermediateValues.length ? calculation.intermediateValues.join('、') : '无'}</p><p>结果：{calculation.value ?? '未知'} {factUnitLabels[calculation.unit]}</p></section>;
-}
 
 export default function RealApp({ user, onLogout, onChangePassword, onEnterpriseCreated }: { user: User | null; onLogout: () => Promise<void>; onChangePassword: (current: string, next: string) => Promise<void>; onEnterpriseCreated?: (id: string) => void }) {
   const [adminDirty, setAdminDirty] = useState(false);
@@ -320,6 +314,6 @@ export default function RealApp({ user, onLogout, onChangePassword, onEnterprise
       {page === 'admin' && (user?.role === 'reviewer' ? <RealAdminReviewPage onViewPublished={() => { navigate('opportunities'); }} accountId={user.id} onDirtyChange={setAdminDirty} onUnauthorized={() => setError('审核权限或会话不可用，请检查登录状态及演示门禁。')} /> : <p>此入口仅供审核员使用。</p>)}
       {page === 'report' && (run && reportReady ? <RealReportPage run={run} policies={reportPolicies} busy={busy} onDownload={() => void downloadReport()} /> : <p>{busy ? '正在加载报告…' : error ? '报告暂不可用。' : '请先完成分析，再打开报告。'}</p>)}
       {page === 'policy' && (detail ? <section className="page-block"><h1>{detail.title}</h1><p>{detail.issuer} · {detail.version}</p><StatusBadge result={assessment?.result} validity={assessment?.validity} policyStatus={detail.status} />{detail.status === 'closed' && <p>申报窗口已关闭，当前展示历史信息。</p>}{assessment && <><p>{assessment.explanation}</p><p>说明来源：{explanationLabels[assessment.explanationMode]}</p>{assessment.missingFacts.length > 0 && <p>缺少的企业信息：{assessment.missingFacts.map(ref => `${factLabels[ref.key]}（${ref.period.startDate} 至 ${ref.period.endDate}）`).join('、')}</p>}{assessment.warnings.map(w => <p className="notice warning" key={w}>{w}</p>)}{assessment.staleReasons.map((r, i) => <p className="notice warning" key={i}>{r.message}</p>)}{assessment.validUntil && <p>有效截止：{assessment.validUntil}</p>}</>}
-        <PolicyDates policy={detail} /><section className="policy-logic-tree" aria-label="资格逻辑树"><h2>资格逻辑树</h2><p>{detail.title}</p>{detail.criteria.length === 0 && <p>当前政策版本暂无结构化条款，请查看政策原文。</p>}{detail.criteria.map(criterion => { const result = assessment?.criteriaResults.find(c => c.criterionId === criterion.id); const evidence = result?.evidenceRefs ?? criterion.sourceSpans; return <article className="panel" key={criterion.id}><h2>{criterion.title}</h2><ExpressionTree expression={criterion.expression} defaultOpen />{result && <><StatusBadge result={result.result} /><p>{result.reason}</p>{result.factRefs.map((ref, i) => { const fact = run?.factVersion === enterprise?.factVersion ? enterprise?.facts.find(f => f.key === ref.key && f.period.startDate === ref.period.startDate && f.period.endDate === ref.period.endDate) : undefined; return <p key={i}>{factLabels[ref.key]}（{ref.period.startDate} 至 {ref.period.endDate}）：{fact ? `${formatFact(fact.value, fact.unit)} · ${fact.source === 'user_input' ? '用户填写' : '合成材料'}` : run?.factVersion === enterprise?.factVersion ? '未填写' : '历史事实不可用'}</p>; })}{result.calculation && <CalculationDetails calculation={result.calculation} />}</>}{evidence.map((source, i) => <blockquote key={i}><p>{source.quote}</p><a href={source.sourceUrl} target="_blank" rel="noreferrer">官方原文</a> · {source.sourceVersion} {source.section} {source.page && `第 ${source.page} 页`}<details><summary>查看原文校验信息</summary>{source.textHash}</details></blockquote>)}</article>; })}<PolicyOutcomes policy={detail} assessment={assessment} /></section><p>政策信息辅助整理；非税务专业意见；申报前请企业财税人员核对。</p></section> : <p>{busy ? '正在加载详情…' : '请选择政策查看详情。'}</p>)}
+        <PolicyDates policy={detail} /><PolicyGraph key={`${detail.id}:${detail.version}:${run?.id ?? "none"}`} policy={detail} assessment={assessment} enterprise={enterprise} factVersion={run?.factVersion} /><p>政策信息辅助整理；非税务专业意见；申报前请企业财税人员核对。</p></section> : <p>{busy ? '正在加载详情…' : '请选择政策查看详情。'}</p>)}
     </main></div><WorkbenchProgress identity={user?.id ?? 'demo'} /></div>;
 }

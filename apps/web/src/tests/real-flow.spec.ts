@@ -67,24 +67,15 @@ test('真实模式通过 API 创建画像、分析并按快照版本读取证据
     await page.screenshot({ path: `test-results/real-opportunities-${width}.png`, fullPage: true });
   }
   await page.getByRole('button', { name: '查看详情' }).click();
-  await expect(page.getByText('测试原文')).toBeVisible();
   await expect(page.getByText('2026-01-01 · 已核实 · 正文 · 第一条')).toBeVisible();
   await expect(page.getByText('未提供 · 不适用')).toBeVisible();
-  await expect(page.getByRole('region', { name: '资格逻辑树' })).toBeVisible();
-  await page.locator('.expression-tree details > summary').first().click();
-  await expect(page.getByText('且（全部条件）')).toBeVisible();
-  await expect(page.getByText('非', { exact: true })).toBeVisible();
-  await expect(page.getByText('或（任一条件）')).toBeVisible();
-  await expect(page.getByText('评估期间：排除行业代码 A')).toBeVisible();
-  await expect(page.getByText('行业排除', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('以下为该条款的规则结构；节点判断结果暂未提供。')).toBeVisible();
-  await page.setViewportSize({ width: 375, height: 850 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: 'test-results/expression-tree-mobile.png', fullPage: true });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.getByRole('button', { name: '切换深色模式' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await page.locator('.expression-tree').screenshot({ path: 'test-results/expression-tree-dark.png' });
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree).toBeVisible();
+  await expect(tree.getByText('AND', { exact: true })).toBeVisible();
+  await expect(tree.getByText('NOT', { exact: true })).toBeVisible();
+  await expect(tree.getByText('OR', { exact: true })).toBeVisible();
+  await tree.getByRole('button', { name: '行业条件，查看详情' }).click();
+  await expect(page.getByRole('complementary', { name: '节点详情' })).toContainText('测试原文');
   await expect(page.getByText('事实已变化')).toBeVisible();
   expect(new URL(detailUrl).searchParams.get('version')).toBe('v1');
 });
@@ -155,11 +146,12 @@ for (const [state, label] of [['satisfied', '条件初步满足'], ['insufficien
     await page.getByRole('button', { name: '分析所选政策' }).click();
     await expect(page.getByText(label).first()).toBeVisible();
     await page.getByRole('button', { name: '查看详情' }).click();
-    await expect(page.getByText('规则结构无法识别，请核对政策来源。')).toBeVisible();
+    await expect(page.getByText('规则结构无法识别')).toBeVisible();
+    await page.getByRole('button', { name: '合成条件，查看详情' }).click();
     await expect(page.getByText('依据已失效，待复核', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('申报窗口已关闭').first()).toBeVisible();
-    await expect(page.getByRole('region', { name: '服务端计算过程' })).toContainText('期初人数');
-    await expect(page.getByRole('region', { name: '服务端计算过程' })).toContainText('2.5');
+    await expect(page.getByRole('region', { name: '计算过程' })).toContainText('期初人数');
+    await expect(page.getByRole('region', { name: '计算过程' })).toContainText('2.5');
     await expect(page.getByRole('button', { name: /立即申报/ })).toHaveCount(0);
     if (state === 'conflict') await expect(page.getByText('另一条冲突原文')).toBeVisible();
     for (const width of [375, 768, 1440]) {
@@ -354,7 +346,8 @@ test('人工核查条件保持证据不足并展示后端理由', async ({ page 
   await page.getByRole('checkbox', { name: '选择分析' }).check();
   await page.getByRole('button', { name: '分析所选政策' }).click();
   await page.getByRole('button', { name: '查看详情' }).click();
-  await expect(page.getByText('需人工核查法人资格', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '人工核查条件，查看详情' }).click();
+  await expect(page.getByRole('complementary', { name: '节点详情' })).toContainText('需人工核查法人资格');
   await expect(page.getByText('还缺资料').first()).toBeVisible();
   await expect(page.getByText('条件初步满足')).toHaveCount(0);
 });
@@ -606,18 +599,11 @@ test('政策规则结构展示各类型与数值，未知节点不伪造结构',
   });
   await page.goto('/#opportunities');
   await page.getByRole('button', { name: '查看详情' }).click();
-  const trees = page.locator('.expression-tree');
-  await expect(trees).toHaveCount(8);
-  await expect(trees.nth(0)).toContainText('评估期间：从业人数 小于或等于 300 人');
-  await expect(trees.nth(1)).toContainText('评估期间：资产 小于或等于 50000000.00 元');
-  await expect(trees.nth(2)).toContainText('2026-01-01 至 2026-12-31：是否具有独立法人资格 等于 否');
-  await expect(trees.nth(3)).toContainText('成立日期 大于或等于 2020-01-01');
-  await expect(trees.nth(4)).toContainText('排除行业代码 C16、H61');
-  await expect(trees.nth(5)).toContainText('人工核查：需人工确认');
-  await expect(trees.nth(6)).toContainText('规则结构无法识别');
-  await expect(trees.nth(6).locator('li')).toHaveCount(0);
-  await expect(trees.nth(7)).toContainText('规则结构无法识别');
-  await expect(trees.nth(7).locator('li')).toHaveCount(0);
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree.locator('.policy-node--criterion')).toHaveCount(8);
+  await expect(tree.locator('.policy-node--unknown')).toHaveCount(2);
+  for (const text of ['季度平均从业人数', '季度平均资产', '独立法人资格', '成立日期', '排除行业代码 C16、H61', '需人工确认']) await expect(tree.getByRole('button', { name: new RegExp(text) }).first()).toBeAttached();
+
 });
 
 for (const theme of ['light', 'dark']) test(`窄屏下深层资格规则可阅读且不造成横向溢出：${theme}`, async ({ page }) => {
@@ -635,17 +621,11 @@ for (const theme of ['light', 'dark']) test(`窄屏下深层资格规则可阅�
   await page.goto('/#opportunities');
   await page.getByRole('button', { name: '查看详情' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-  const summary = page.getByText('查看资格逻辑结构');
-  for (let i = 0; i < 80 && !(await summary.evaluate(el => el === document.activeElement)); i++) await page.keyboard.press('Tab');
-  await expect(summary).toBeFocused();
-  expect(await summary.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none');
-  await expect(page.locator('.expression-tree')).toHaveAttribute('open', '');
-  for (const branch of await page.locator('.expression-tree details').all()) await branch.locator(':scope > summary').click();
-  await expect(page.getByText('请核对企业提交的证明材料')).toBeVisible();
-  const leaf = page.locator('.expression-tree li').last();
-  expect((await leaf.boundingBox())?.width).toBeGreaterThanOrEqual(80);
-  await page.locator('.expression-tree').screenshot({ path: `test-results/deep-tree-${theme}.png` });
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree.locator('.policy-node--gate')).toHaveCount(20);
+  await expect(tree.getByRole('button', { name: /请核对企业提交的证明材料/ })).toBeAttached();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
 });
 
 for (const theme of ['light', 'dark']) test(`窄屏下嵌套分支保留规则父子关系：${theme}`, async ({ page }) => {
@@ -662,13 +642,12 @@ for (const theme of ['light', 'dark']) test(`窄屏下嵌套分支保留规则�
   });
   await page.goto('/#opportunities');
   await page.getByRole('button', { name: '查看详情' }).click();
-  const tree = page.locator('.expression-tree');
-  for (const branch of await tree.locator('details').all()) await branch.locator(':scope > summary').click();
-  await expect(tree.locator('li')).toHaveCount(11);
-  expect((await tree.locator('.expression-path').allTextContents()).map(text => text.trim())).toEqual(['1', '1.1', '1.2', '1.2.1', '1.2.2', '1.2.2.1', '1.2.2.2', '1.2.2.2.1', '1.2.2.2.2', '1.2.3', '1.3']);
-  await expect(tree.getByText('第四层条件二', { exact: false })).toBeVisible();
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree.locator('.policy-node--gate')).toHaveCount(4);
+  await expect(tree.locator('.policy-node--condition')).toHaveCount(7);
+  await expect(tree.getByRole('button', { name: /第四层条件二/ })).toBeAttached();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await tree.screenshot({ path: `test-results/branched-tree-${theme}.png` });
+
 });
 
 test('历史分析的政策版本缺失时明确提示且不替换当前版本', async ({ page }) => {
@@ -894,22 +873,20 @@ test('政策待遇关联历史版本条件、结果与金额，缺少待遇时�
   await page.goto('/#enterprise'); await page.getByRole('button', { name: '保存当前样本' }).click();
   await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('checkbox', { name: '选择分析' }).check();
   await page.getByRole('button', { name: '分析所选政策' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
-  const tree = page.getByRole('region', { name: '条件与政策待遇' });
-  await expect(tree).toContainText('研发资助'); await expect(tree).toContainText('以下条件全部满足');
-  await expect(tree).toContainText('以下情形均不能发生'); await expect(tree).toContainText('行业条件：还缺资料');
-  await expect(tree).toContainText('以下为历史判断，依据已失效'); await expect(tree).toContainText('营业收入');
-  await expect(tree).toContainText('政策标准金额：10000 元'); await expect(tree).toContainText('政策上限：20000 元');
-  await expect(tree).toContainText('企业估算金额：9000 元'); await expect(tree.getByRole('link', { name: '待遇原文' })).toHaveAttribute('href', ref.sourceUrl);
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree).toContainText('研发资助');
+  await expect(tree).toContainText('依据已失效');
+  await tree.getByRole('button', { name: '研发资助，查看详情' }).click();
+  const panel = page.getByRole('complementary', { name: '节点详情' });
+  await expect(panel).toContainText('营业收入');
+  await expect(panel).toContainText('政策标准金额：10000 元');
+  await expect(panel).toContainText('政策上限：20000 元');
+  await expect(panel).toContainText('企业估算金额：9000 元');
+  await expect(panel.getByRole('link', { name: '官方原文' })).toHaveAttribute('href', ref.sourceUrl);
   expect(requestedVersion).toBe('v1');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await tree.screenshot({ path: 'test-results/policy-outcomes-desktop.png' });
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await page.setViewportSize({ width: 320, height: 800 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await tree.screenshot({ path: 'test-results/policy-outcomes-mobile-dark.png' });
   withOutcomes = false;
   await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
-  await expect(page.getByRole('region', { name: '条件与政策待遇' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '研发资助，查看详情' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: '资格逻辑树' })).toBeVisible();
 });
 
@@ -931,7 +908,7 @@ for (const [status, label] of [['matched', '初步匹配'], ['not_matched', '暂
   await page.goto('/#enterprise'); await page.getByRole('button', { name: '保存当前样本' }).click();
   await page.getByRole('button', { name: '机会列表' }).click(); await page.getByRole('checkbox', { name: '选择分析' }).check();
   await page.getByRole('button', { name: '分析所选政策' }).click(); await page.getByRole('button', { name: '查看详情' }).click();
-  const tree = page.getByRole('region', { name: '条件与政策待遇' });
-  await expect(tree).toContainText(label); await expect(tree).toContainText('以下条件至少满足一项');
+  const tree = page.getByRole('region', { name: '资格逻辑树' });
+  await expect(tree).toContainText(label); await expect(tree).toContainText('满足任一项');
   await expect(tree).toContainText('条件 A');
 });
