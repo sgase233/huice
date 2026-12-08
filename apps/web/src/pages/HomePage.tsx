@@ -28,29 +28,40 @@ const chapters = [
   },
 ];
 
+const features = [
+  { title: '多智能体协作', headline: '多方协作，核对更安心', description: '多个智能体协同梳理政策条件、企业事实和核对依据，帮助你更清晰地发现信息缺口，辅助人工判断。' },
+  { title: '惠说惠做助手', headline: '聊着录入，信息整理不烧心', description: '用自然语言告诉助手企业情况，在对话中整理画像草稿，确认后再保存，信息录入更轻松。' },
+  { title: '后台监管和审核', headline: '政策有更新，管理更放心', description: '后台发现政策候选，结合人工审核补充政策，并通过运行记录和工作量统计了解系统运行情况。' },
+];
+
 export default function HomePage() {
   const track = useRef<HTMLOListElement>(null);
+  const featuresSection = useRef<HTMLElement>(null);
   useEffect(() => {
     const anchor = location.hash.slice(1);
     if (['how-it-works', 'demo-process', 'about', 'home-main'].includes(anchor)) {
       document.getElementById(anchor)?.scrollIntoView({ behavior: 'instant' });
     }
     const list = track.current!;
+    const features = featuresSection.current!;
     const markers = Array.from(list.querySelectorAll<HTMLElement>('.hd-marker'));
     let frame = 0;
     function update() {
       frame = 0;
       const start = markers[0].getBoundingClientRect().top + 6;
-      const end = list.querySelector('.hd-end')!.getBoundingClientRect().top + 6;
+      const end = features.getBoundingClientRect().top;
+      features.style.setProperty('--intersection', `${list.getBoundingClientRect().left - features.getBoundingClientRect().left + 5}px`);
       const length = Math.max(1, end - start);
       const focus = innerHeight * 0.48;
       list.style.setProperty('--length', length + 'px');
       list.style.setProperty('--progress', String(Math.max(0, Math.min(1, (focus - start) / length))));
+      features.style.setProperty('--progress', String(Math.max(0, Math.min(1, (focus - end) / (innerHeight * 0.25)))));
       for (const marker of markers) marker.toggleAttribute('data-reached', marker.getBoundingClientRect().top + 6 <= focus);
     }
     function schedule() { if (!frame) frame = requestAnimationFrame(update); }
     const observer = new ResizeObserver(schedule);
     observer.observe(list);
+    observer.observe(features);
     window.addEventListener('scroll', schedule, { passive: true });
     window.addEventListener('resize', schedule);
     update();
@@ -81,7 +92,16 @@ export default function HomePage() {
           <span className="hd-marker" aria-hidden="true"/>
           <h3><small>0{i+1}</small>{chapter.title}</h3>
           <div className="hd-detail"><p>{chapter.description}</p><div className="hd-sheet"><h4>{chapter.sheet}</h4>{chapter.content}</div></div>
-        </li>)}<li className="hd-end" aria-hidden="true"/></ol>
+        </li>)}</ol>
+      </section>
+      <section className="hd-features" ref={featuresSection} aria-label="更多功能介绍">
+        <span className="hd-divider-progress-left" aria-hidden="true" />
+        <div className="hd-wrap">
+        {features.map(feature => <article className="hd-feature" key={feature.title}>
+          <div className="hd-feature-copy"><h2>{feature.title}</h2><h3>{feature.headline}</h3><p>{feature.description}</p></div>
+          <div className="hd-feature-image" aria-hidden="true" />
+        </article>)}
+        </div>
       </section>
       <HomeAbout workbenchHref="/#enterprise"/>
     </main>
