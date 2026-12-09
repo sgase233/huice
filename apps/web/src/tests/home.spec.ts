@@ -1,5 +1,70 @@
 import { expect, test } from '@playwright/test';
 
+test('功能插图按手动主题加载并预留空间', async ({ page }) => {
+  const imagesRequested: string[] = [];
+  page.on('request', request => { if (request.resourceType() === 'image' && request.url().includes('feature-') && request.url().includes('.webp')) imagesRequested.push(request.url()); });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.goto('/');
+  const image = page.locator('.hd-feature-image img').first();
+  await image.scrollIntoViewIfNeeded();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await expect(image).toHaveAttribute('width', '1600');
+  await expect(image).toHaveAttribute('height', '900');
+  expect(await image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-light-');
+  expect(imagesRequested.some(url => /feature-.*-dark-/.test(url))).toBe(false);
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-dark-');
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-light-');
+});
+
+test('进度线连接分割线并随滚动向右展开和回退', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' });
+  await page.goto('/');
+  const track = page.locator('.hd-track');
+  const features = page.locator('.hd-features');
+  const boundary = await features.evaluate(el => el.getBoundingClientRect().top + scrollY);
+  const focus = 900 * 0.48;
+  const scroll = (y: number) => page.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), y);
+  const progress = (selector: string) => page.locator(selector).evaluate(el => Number(el.style.getPropertyValue('--progress')));
+  await scroll(boundary - focus - 100);
+  await expect.poll(() => progress('.hd-track')).toBeLessThan(1);
+  await expect.poll(() => progress('.hd-features')).toBe(0);
+  await scroll(boundary - focus + 112.5);
+  await expect.poll(() => progress('.hd-track')).toBe(1);
+  await expect.poll(() => progress('.hd-features')).toBeCloseTo(0.5, 2);
+  const divider = await features.evaluate(el => ({ width: getComputedStyle(el, '::before').width, right: getComputedStyle(el, '::after').transform }));
+  expect(parseFloat(divider.width)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+  expect(divider.right).toBe(await page.locator('.hd-divider-progress-left').evaluate(el => getComputedStyle(el).transform));
+  const lineEnd = await track.evaluate(el => el.getBoundingClientRect().top + 21 + parseFloat(el.style.getPropertyValue('--length')));
+  expect(lineEnd).toBeCloseTo((await features.boundingBox())!.y, 0);
+  await scroll(boundary - focus + 230);
+  await expect.poll(() => progress('.hd-features')).toBe(1);
+  expect((await features.boundingBox())!.y).toBeGreaterThan(72);
+  await scroll(boundary - focus - 100);
+  await expect.poll(() => progress('.hd-features')).toBe(0);
+});
+
+test('功能介绍与深浅色进度线适配', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/');
+  const features = page.locator('.hd-feature');
+  await expect(features).toHaveCount(3);
+  for (const title of ['多智能体协作', '惠说惠做助手', '后台监管和审核']) {
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  }
+  await expect(features.first().locator('h2')).toHaveCSS('color', 'rgb(167, 70, 11)');
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await expect(features.first().locator('h2')).toHaveCSS('color', 'rgb(255, 171, 114)');
+  await expect(page.locator('.hd-marker').last()).toHaveCSS('border-top-color', 'rgb(146, 146, 146)');
+  await expect(page.getByText(/信息录入更轻松/)).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 for (const [width, height, bar] of [[1440, 900, 72], [2520, 1200, 72]]) {
   test(`封面与时间线可随滚动往返 · ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height });

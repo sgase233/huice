@@ -33,6 +33,8 @@ export class ApiRequestError extends Error {
   }
 }
 
+export type DiscoveryRunAcceptance = { runId: string; status: 'started'; trigger: 'api'; nextAllowedAt: string };
+
 export type ApiResponse<T> = { data: T; etag: string | null; traceId: string | null };
 
 function query(values: Record<string, string | number | undefined>) {
@@ -74,6 +76,7 @@ const safeOutcomeResult = (value: unknown) => isObject(value) && typeof value.ou
 const safeFinding = (finding: unknown) => isObject(finding) && typeof finding.code === 'string' && typeof finding.message === 'string' && (finding.criterionId === null || typeof finding.criterionId === 'string') && Array.isArray(finding.sourceSpans) && finding.sourceSpans.every(safeDraftSpan);
 
 function assertShape(value: unknown, kind: string): void {
+  if (kind === 'DiscoveryRunAcceptance' && (!isObject(value) || typeof value.runId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value.runId) || value.status !== 'started' || value.trigger !== 'api' || typeof value.nextAllowedAt !== 'string' || !Number.isFinite(Date.parse(value.nextAllowedAt)))) throw new Error('接口契约错误：抓取受理信息无效，请查看运行记录确认。');
   if (kind === 'DiscoverySettings' && (!isObject(value) || typeof value.enabled !== 'boolean' || !Array.isArray(value.sourceUrls) || !value.sourceUrls.every(item => typeof item === 'string') || typeof value.intervalMinutes !== 'number' || typeof value.timeZone !== 'string' || !isObject(value.limits) || typeof value.limits.minIntervalMinutes !== 'number' || typeof value.limits.maxIntervalMinutes !== 'number' || typeof value.limits.maxSourceUrls !== 'number')) throw new Error('接口契约错误：发现设置无效');
   if ((kind === 'DiscoveryRunList' || kind === 'CandidateList') && (!isObject(value) || !Array.isArray(value.items) || !(value.nextCursor === null || typeof value.nextCursor === 'string') || !value.items.every(item => isObject(item) && typeof item.id === 'string' && typeof item.status === 'string'))) throw new Error('接口契约错误：发现列表无效');
   if (kind === 'DiscoveryRunList' && isObject(value) && Array.isArray(value.items) && !value.items.every(item => isObject(item) && Number.isInteger(item.sourcesChecked) && (item.sourcesChecked as number) >= 0 && Array.isArray(item.sourceStatus) && item.sourceStatus.every(isObject))) throw new Error('接口契约错误：运行来源状态无效');
@@ -242,6 +245,7 @@ export const api = {
   },
   discoverySettings: () => request<DiscoverySettings>('/admin/discovery/settings', 'DiscoverySettings'),
   updateDiscoverySettings: (input: Pick<DiscoverySettings, 'enabled' | 'sourceUrls' | 'intervalMinutes' | 'timeZone'>, etag: string) => request<DiscoverySettings>('/admin/discovery/settings', 'DiscoverySettings', { method: 'PUT', headers: match(etag), body: json(input) }),
+  startDiscoveryRun: () => request<DiscoveryRunAcceptance>('/admin/discovery/runs', 'DiscoveryRunAcceptance', { method: 'POST' }),
   discoveryRuns: (cursor?: string) => request<DiscoveryRunList>(`/admin/discovery/runs${query({ cursor })}`, 'DiscoveryRunList'),
   discoveryCandidates: (status?: string, cursor?: string) => request<CandidateList>(`/admin/policy-candidates${query({ status, cursor })}`, 'CandidateList'),
   discoveryCandidate: (id: string) => request<CandidateDetail>(`/admin/policy-candidates/${segment(id)}`, 'CandidateDetail'),
