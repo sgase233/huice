@@ -2,6 +2,12 @@ import { useEffect, useRef } from 'react';
 import { HomeAbout, HomeFooter } from '../components/HomeClosing';
 import ThemeToggle from '../components/ThemeToggle';
 import cover from '../assets/home/review-desk.webp';
+import agentsLight from '../assets/home/feature-agents-light.png';
+import agentsDark from '../assets/home/feature-agents-dark.png';
+import assistantLight from '../assets/home/feature-assistant-light.png';
+import assistantDark from '../assets/home/feature-assistant-dark.png';
+import reviewLight from '../assets/home/feature-review-light.png';
+import reviewDark from '../assets/home/feature-review-dark.png';
 import '../styles/home-demo.css';
 
 // Cover photograph: Mohamed Hamdi, Pexels, photo 16282318.
@@ -33,6 +39,7 @@ const features = [
   { title: '惠说惠做助手', headline: '聊着录入，信息整理不烧心', description: '用自然语言告诉助手企业情况，在对话中整理画像草稿，确认后再保存，信息录入更轻松。' },
   { title: '后台监管和审核', headline: '政策有更新，管理更放心', description: '后台发现政策候选，结合人工审核补充政策，并通过运行记录和工作量统计了解系统运行情况。' },
 ];
+const featureImages = [[agentsLight, agentsDark], [assistantLight, assistantDark], [reviewLight, reviewDark]];
 
 export default function HomePage() {
   const track = useRef<HTMLOListElement>(null);
@@ -97,9 +104,9 @@ export default function HomePage() {
       <section className="hd-features" ref={featuresSection} aria-label="更多功能介绍">
         <span className="hd-divider-progress-left" aria-hidden="true" />
         <div className="hd-wrap">
-        {features.map(feature => <article className="hd-feature" key={feature.title}>
+        {features.map((feature, index) => <article className="hd-feature" key={feature.title}>
           <div className="hd-feature-copy"><h2>{feature.title}</h2><h3>{feature.headline}</h3><p>{feature.description}</p></div>
-          <div className="hd-feature-image" aria-hidden="true" />
+          <div className="hd-feature-image" aria-hidden="true"><img className="hd-feature-light" src={featureImages[index][0]} alt="" loading="lazy"/><img className="hd-feature-dark" src={featureImages[index][1]} alt="" loading="lazy"/></div>
         </article>)}
         </div>
       </section>
