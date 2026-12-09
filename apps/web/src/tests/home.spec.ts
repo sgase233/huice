@@ -1,5 +1,24 @@
 import { expect, test } from '@playwright/test';
 
+test('功能插图按手动主题加载并预留空间', async ({ page }) => {
+  const imagesRequested: string[] = [];
+  page.on('request', request => { if (request.resourceType() === 'image' && request.url().includes('feature-') && request.url().includes('.webp')) imagesRequested.push(request.url()); });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.goto('/');
+  const image = page.locator('.hd-feature-image img').first();
+  await image.scrollIntoViewIfNeeded();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await expect(image).toHaveAttribute('width', '1600');
+  await expect(image).toHaveAttribute('height', '900');
+  expect(await image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-light-');
+  expect(imagesRequested.some(url => /feature-.*-dark-/.test(url))).toBe(false);
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-dark-');
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('feature-agents-light-');
+});
+
 test('进度线连接分割线并随滚动向右展开和回退', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' });

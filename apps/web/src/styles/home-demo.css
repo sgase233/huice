@@ -68,9 +68,7 @@
 .hd-feature-image img { display: block; width: 100%; height: auto; mask-image: radial-gradient(ellipse 72% 70% at center, #000 55%, transparent 100%); }
 .hd-feature:first-child .hd-feature-image { overflow: hidden; }
 .hd-feature:first-child .hd-feature-image img { transform: scale(1.45); }
-.hd-feature-image .hd-feature-dark, [data-theme="dark"] .hd-feature-image .hd-feature-light { display: none; }
-[data-theme="dark"] .hd-feature-image .hd-feature-dark { display: block; }
-[data-theme="dark"] .hd-feature:nth-child(-n+2) .hd-feature-dark { filter: brightness(.85) contrast(1.8); mix-blend-mode: screen; }
+[data-theme="dark"] .hd-feature:nth-child(-n+2) .hd-feature-image img { filter: brightness(.85) contrast(1.8); mix-blend-mode: screen; }
 @keyframes hd-collapse { to { height: var(--bar); } }
 @keyframes hd-clear { to { opacity: 0; } }
 @supports (animation-timeline: scroll()) and (animation-range: 0px 90vh) {
