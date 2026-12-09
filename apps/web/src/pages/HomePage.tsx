@@ -9,22 +9,22 @@ const chapters = [
   {
     title: '填写企业画像', description: '先整理企业的基本情况，让已知事实和待补充的信息一目了然。',
     sheet: '企业基本资料',
-    content: <dl className="hd-facts"><div><dt>所属地区</dt><dd>上海市</dd></div><div><dt>所属行业</dt><dd>制造业</dd></div><div><dt>所属期间</dt><dd>2026 年度</dd></div><div><dt>企业规模</dt><dd><em>待补充</em></dd></div></dl>,
+    content: <dl className="hd-facts"><div><dt>地区代码</dt><dd>440300</dd></div><div><dt>所属期间</dt><dd>2026 年度</dd></div><div><dt>营业收入</dt><dd>300 万元</dd></div><div><dt>研发费用</dt><dd><em>待补充</em></dd></div></dl>,
   },
   {
     title: '查看政策机会', description: '按政策类型和窗口状态浏览候选事项，找到值得进一步核对的机会。',
     sheet: '政策候选',
-    content: <table><thead><tr><th>政策名称</th><th>类型</th><th>窗口状态</th></tr></thead><tbody><tr><td>技术改造支持</td><td>专项支持</td><td>开放中</td></tr><tr><td>研发投入支持</td><td>研发支持</td><td>待确认</td></tr></tbody></table>,
+    content: <table><thead><tr><th>政策名称</th><th>类型</th><th>窗口状态</th></tr></thead><tbody><tr><td>技术改造支持</td><td>资金</td><td>开放</td></tr><tr><td>研发费用加计扣除</td><td>税收</td><td>待确认</td></tr></tbody></table>,
   },
   {
     title: '逐条核对依据', description: '把政策条件和企业事实放在一起。资料不足时，留下待核对项，并保留可回看的依据。',
     sheet: '适用条件核对',
-    content: <><dl className="hd-evidence"><div><dt>政策条件</dt><dd>需提供本期研发投入记录</dd></div><div><dt>企业事实</dt><dd>尚未填写本期研发投入</dd></div><div><dt>核对结果</dt><dd><em>待核对</em></dd></div></dl><p className="hd-source">来源　研发投入支持 · 示例条款<br/>对照　企业画像 · 本期研发投入记录</p></>,
+    content: <><dl className="hd-evidence"><div><dt>政策条件</dt><dd>核对本期研发费用</dd></div><div><dt>企业事实</dt><dd>尚未填写研发费用</dd></div><div><dt>核对结果</dt><dd><em>还缺资料</em></dd></div></dl><p className="hd-source">来源　研发费用加计扣除 · 示例条款<br/>对照　企业画像 · 本期研发费用</p></>,
   },
   {
     title: '整理准备清单', description: '把需要准备的资料汇成清单，结合对应报告，继续补充材料并安排人工复核。',
     sheet: '材料准备进度',
-    content: <><dl className="hd-checklist"><div><dt>企业基本资料</dt><dd>已整理</dd></div><div><dt>本期研发投入记录</dt><dd><em>待补充</em></dd></div></dl><p className="hd-source">对应报告　政策条件核对摘要</p></>,
+    content: <><dl className="hd-checklist"><div><dt>企业基本资料</dt><dd>已整理</dd></div><div><dt>本期研发费用记录</dt><dd><em>待补充</em></dd></div></dl><p className="hd-source">对应报告　准备清单与报告</p></>,
   },
 ];
 
