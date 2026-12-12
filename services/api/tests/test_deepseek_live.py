@@ -24,7 +24,8 @@ from app.config import Settings
 from app.errors import ApiProblem
 from app.integrations.llm import MODEL_UNAVAILABLE_MESSAGE, DeepSeekClient
 from app.main import create_app
-from support import FakeRepository, published_draft
+from app import auth as auth_tools
+from support import FakeAccounts, FakeRepository, published_draft
 
 pytestmark = [pytest.mark.deepseek]
 
@@ -122,12 +123,24 @@ def test_invalid_key_becomes_503_without_leaking_the_key(creds) -> None:
 
 
 def test_assessment_lets_the_model_rewrite_only_the_explanation(settings, creds) -> None:
-    application = create_app(_configured(settings, creds))
+    configured = _configured(settings, creds)
+    application = create_app(configured)
     repository = FakeRepository()
+    accounts = FakeAccounts(repository)
     application.state.repository = repository
+    application.state.accounts = accounts
+    accounts.seed_user("enterprise.deepseek", role="enterprise")
+    token = accounts.seed_session("enterprise.deepseek", token="test-enterprise-deepseek-token")
     policy = published_draft(expressions=[INDUSTRY_GATE])
     repository.drafts.append(policy)
-    client = TestClient(application)
+    client = TestClient(
+        application,
+        headers={
+            "Cookie": f"huice_session={token}",
+            "X-CSRF-Token": auth_tools.csrf_token_for(token),
+            "Origin": configured.effective_public_origin,
+        },
+    )
 
     created = client.post(
         "/api/v1/enterprises",

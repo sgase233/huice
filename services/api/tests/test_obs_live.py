@@ -34,7 +34,8 @@ from app.integrations.obs import (
     build_object_store,
 )
 from app.main import create_app
-from support import ADMIN_TOKEN, FakeRepository, metadata_payload, multipart
+from app import auth as auth_tools
+from support import FakeAccounts, FakeRepository, metadata_payload, multipart
 
 pytestmark = [pytest.mark.obs]
 
@@ -175,16 +176,27 @@ def test_two_puts_use_distinct_keys_and_both_survive(store, sdk, creds, created_
 
 
 def test_import_uploads_the_body_source_to_the_bucket(settings, creds, sdk, created_keys) -> None:
-    application = create_app(_configured(settings, creds))
+    configured = _configured(settings, creds)
+    application = create_app(configured)
     repository = FakeRepository()
+    accounts = FakeAccounts(repository)
     application.state.repository = repository
+    application.state.accounts = accounts
+    accounts.seed_user("reviewer.obs", role="reviewer")
+    token = accounts.seed_session("reviewer.obs", token="test-reviewer-obs-token")
     real_store = application.state.object_store
     application.state.object_store = _RecordingStore(real_store, created_keys)
-    client = TestClient(application)
+    client = TestClient(
+        application,
+        headers={
+            "Cookie": f"huice_session={token}",
+            "X-CSRF-Token": auth_tools.csrf_token_for(token),
+            "Origin": configured.effective_public_origin,
+        },
+    )
     try:
         response = client.post(
             IMPORT_URL,
-            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
             files=multipart(metadata_payload(), files=[("notice.txt", BODY_TEXT, "text/plain")]),
         )
         assert response.status_code == 201, response.text
