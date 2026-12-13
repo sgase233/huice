@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 
 test('侧边栏按区域跟随鼠标，头像只眨眼且适配主题', async ({ page }) => {
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user: { id: 'reviewer-test', username: 'reviewer', role: 'reviewer', enterpriseId: null }, csrfToken: '0123456789abcdef', expiresAt: '2030-01-01T00:00:00Z' } }));
+  await page.route('**/api/v1/assistant/session', route => route.fulfill({ json: { messages: [] } }));
+  await page.route('**/api/v1/assistant/messages', route => route.fulfill({ json: { kind: 'reply', text: '已收到', items: [] } }));
   await page.goto('/#assistant');
   const nav = page.getByRole('navigation', { name: '主导航' });
   const icon = nav.getByRole('button', { name: '惠说惠做' }).locator('.eyt');
