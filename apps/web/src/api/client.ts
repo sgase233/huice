@@ -91,6 +91,10 @@ function assertShape(value: unknown, kind: string): void {
   if (kind === 'CompletenessResponse') {
     if (typeof record.enterpriseId !== 'string' || !Array.isArray(record.units) || record.units.some(unit => !isObject(unit) || typeof unit.factKey !== 'string' || typeof unit.periodStart !== 'string' || typeof unit.periodEnd !== 'string' || !['filled', 'filled_unverified', 'answered_unknown', 'not_answered', 'not_applicable', 'applicability_unknown', 'not_due'].includes(String(unit.status))) || !Array.isArray(record.groups) || record.groups.some(group => !isObject(group) || typeof group.key !== 'string' || typeof group.label !== 'string' || typeof group.filledCount !== 'number' || typeof group.applicableCount !== 'number') || !Array.isArray(record.manualReview) || record.manualReview.some(item => !isObject(item) || typeof item.title !== 'string' || typeof item.reason !== 'string') || !isObject(record.totals) || typeof record.totals.filledCount !== 'number' || typeof record.totals.applicableCount !== 'number' || typeof record.totals.applicabilityUnknownCount !== 'number' || !(record.totals.ratio === null || typeof record.totals.ratio === 'number') || typeof record.generatedAt !== 'string') throw new Error('接口契约错误：完整度数据无效');
   }
+  if (kind === 'AssistantSession' && (!Array.isArray(record.messages) || !record.messages.every(m => isObject(m) && typeof m.id === 'string' && ['user', 'assistant'].includes(String(m.role)) && typeof m.text === 'string' && Array.isArray(m.attachments) && m.attachments.every(a => isObject(a) && typeof a.name === 'string' && typeof a.fileId === 'string')))) throw new Error('接口契约错误：助手会话无效');
+  if (kind === 'AssistantFileInfo' && (typeof record.fileId !== 'string' || typeof record.name !== 'string' || !Array.isArray(record.warnings))) throw new Error('接口契约错误：文件信息无效');
+  if (kind === 'AssistantReply' && (typeof record.text !== 'string' || !Array.isArray(record.items) || !record.items.every(i => isObject(i) && typeof i.key === 'string' && typeof i.label === 'string' && typeof i.unit === 'string' && typeof i.unitLabel === 'string' && isObject(i.period) && typeof i.period.startDate === 'string' && typeof i.period.endDate === 'string' && Array.isArray(i.evidence)))) throw new Error('接口契约错误：助手回复无效');
+  if (kind === 'FactBatchResult') assertShape(record.enterprise, 'Enterprise');
   if (kind === 'SessionResponse' || kind === 'RegisterResponse') {
     const user = record.user;
     if (!isObject(user) || typeof user.id !== 'string' || typeof user.username !== 'string' || !['enterprise', 'reviewer'].includes(String(user.role)) || !(user.enterpriseId === null || typeof user.enterpriseId === 'string')) throw new Error('接口契约错误：账号信息无效');
@@ -235,7 +239,15 @@ async function request<T>(path: string, kind: string, init: RequestInit = {}): P
 const json = (value: unknown) => JSON.stringify(value);
 const match = (etag: string) => ({ 'If-Match': etag });
 
+export type AssistantItem = { key: FactKey; label: string; value: string | boolean | null; unit: import('./types').FactUnit; unitLabel: string; period: { startDate: string; endDate: string }; currentValue: string | boolean | null; evidence: { messageId: string | null; fileId: string | null; page: number | null; quote: string }[] };
+export type AssistantMessage = { id: string; role: 'user' | 'assistant'; text: string; attachments: { fileId: string; name: string }[] };
+
 export const api = {
+  assistantSession: () => request<{ messages: AssistantMessage[] }>('/assistant/session', 'AssistantSession'),
+  resetAssistant: () => request<void>('/assistant/session/reset', 'empty', { method: 'POST' }),
+  uploadAssistantFile: (file: File) => { const form = new FormData(); form.append('file', file); return request<{ fileId: string; name: string; warnings: string[] }>('/assistant/files', 'AssistantFileInfo', { method: 'POST', body: form }); },
+  sendAssistant: (text: string, fileIds: string[]) => request<{ text: string; kind: string; items: AssistantItem[] }>('/assistant/messages', 'AssistantReply', { method: 'POST', body: json({ clientMessageId: crypto.randomUUID(), text: text || null, fileIds }) }),
+  saveAssistantFacts: (enterpriseId: string, items: AssistantItem[], key: string) => request<{ enterprise: Enterprise }>(`/enterprises/${segment(enterpriseId)}/facts`, 'FactBatchResult', { method: 'PATCH', headers: { 'Idempotency-Key': key }, body: json({ items: items.map(({ key, value, unit, period }) => ({ key, value, unit, period, source: 'user_input' })) }) }),
   reviewWorkload: (from: string, to: string) => request<ReviewWorkloadResponse>(`/admin/metrics/review-workload${query({ from, to })}`, 'ReviewWorkloadResponse'),
   assessmentTrends: (from: string, to: string) => request<AssessmentRunsResponse>(`/admin/metrics/assessment-runs${query({ from, to })}`, 'AssessmentRunsResponse'),
   completeness: async (enterpriseId: string) => {
