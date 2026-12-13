@@ -7,6 +7,22 @@ const response = (body: unknown, status = 200, extra: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'X-Trace-Id': 'trace-1', ...extra } });
 
 describe('HTTP contract boundary', () => {
+  it('uses the assistant endpoints, CSRF and atomic batch payload', async () => {
+    setCsrfToken('csrf-test-token');
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ messages: [] })).mockResolvedValueOnce(response({ fileId: 'file-1', name: 'a.txt', warnings: [] })).mockResolvedValueOnce(response({ kind: 'profile_draft', text: '草稿', items: [] })).mockResolvedValueOnce(response({ enterprise: { id: 'e', facts: [] }, applied: [] }, 200, { ETag: '"new"' }));
+    vi.stubGlobal('fetch', fetcher);
+    await api.assistantSession();
+    await api.uploadAssistantFile(new File(['内容'], 'a.txt', { type: 'text/plain' }));
+    await api.sendAssistant('@惠说惠做', ['file-1']);
+    await api.saveAssistantFacts('e', [{ key: 'industry', label: '行业', value: 'C', unit: 'code', unitLabel: '代码', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, currentValue: null, evidence: [{ messageId: 'm', fileId: null, page: null, quote: '制造业' }] }], 'batch-key');
+    expect(fetcher.mock.calls[0][0]).toContain('/assistant/session');
+    expect(fetcher.mock.calls[1][1].body).toBeInstanceOf(FormData);
+    expect((fetcher.mock.calls[1][1].headers as Headers).get('X-CSRF-Token')).toBe('csrf-test-token');
+    expect(JSON.parse(fetcher.mock.calls[2][1].body).fileIds).toEqual(['file-1']);
+    expect((fetcher.mock.calls[3][1].headers as Headers).get('Idempotency-Key')).toBe('batch-key');
+    expect(JSON.parse(fetcher.mock.calls[3][1].body).items[0]).toEqual({ key: 'industry', value: 'C', unit: 'code', period: { startDate: '2026-01-01', endDate: '2026-12-31' }, source: 'user_input' });
+  });
+
   it('binds only supported writes to the ready event channel and preserves existing headers', async () => {
     const fetcher = vi.fn().mockImplementation(() => Promise.resolve(response({ id: 'enterprise', facts: [] })));
     vi.stubGlobal('fetch', fetcher);
